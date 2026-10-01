@@ -1,0 +1,194 @@
+#include <lattice/gfx/vulkan.h>
+
+#include "renderer.hpp"
+
+#include <algorithm>
+#include <cmath>
+#include <cstring>
+#include <exception>
+#include <memory>
+#include <new>
+#include <string>
+#include <vector>
+
+namespace {
+
+void write_error(char *buffer, size_t size, const std::string& error) {
+  if (buffer == nullptr || size == 0) return;
+  const size_t count = std::min(size - 1, error.size());
+  std::memcpy(buffer, error.data(), count);
+  buffer[count] = '\0';
+}
+
+bool valid_settings(const lattice_gfx_vulkan_settings_v1& settings) {
+  return settings.struct_size >= sizeof(settings) &&
+         std::all_of(std::begin(settings.clear_color),
+                     std::end(settings.clear_color), [](float value) {
+                       return std::isfinite(value) && value >= 0.0F &&
+                              value <= 1.0F;
+                     }) &&
+         std::isfinite(settings.audio_gain) && settings.audio_gain >= 0.0F;
+}
+
+bool valid_options(const lattice_gfx_vulkan_options_v1 *options,
+                   const lattice_gfx_vulkan_surface_provider_v1 *provider,
+                   std::string *error) {
+  if (options == nullptr || provider == nullptr ||
+      options->struct_size < sizeof(*options) ||
+      provider->struct_size < sizeof(*provider) ||
+      provider->target_count == nullptr || provider->get_target == nullptr ||
+      provider->create_surface == nullptr) {
+    *error = "renderer options and complete surface callbacks are required";
+    return false;
+  }
+  if (!valid_settings(options->default_settings)) {
+    *error = "default rendering settings are invalid";
+    return false;
+  }
+  if ((options->settings_count != 0 && options->settings == nullptr) ||
+      (options->image_count != 0 && options->images == nullptr) ||
+      (options->font_count != 0 && options->font_paths == nullptr) ||
+      (options->plugin_count != 0 && options->plugin_ids == nullptr) ||
+      options->instance_extension_count == 0 ||
+      options->instance_extensions == nullptr) {
+    *error = "renderer option arrays are incomplete";
+    return false;
+  }
+  for (size_t index = 0; index < options->settings_count; ++index) {
+    const auto& settings = options->settings[index];
+    if (!valid_settings(settings) || settings.output_name == nullptr) {
+      *error = "per-output rendering settings are invalid";
+      return false;
+    }
+  }
+  for (size_t index = 0; index < options->image_count; ++index) {
+    const auto& image = options->images[index];
+    if (image.struct_size < sizeof(image) || image.width == 0 ||
+        image.height == 0 || image.rgba == nullptr ||
+        image.width > SIZE_MAX / 4 / image.height ||
+        image.byte_count != static_cast<size_t>(image.width) * image.height * 4) {
+      *error = "image data must contain width * height RGBA pixels";
+      return false;
+    }
+  }
+  for (size_t index = 0; index < options->font_count; ++index) {
+    if (options->font_paths[index] == nullptr) {
+      *error = "font path is null";
+      return false;
+    }
+  }
+  for (size_t index = 0; index < options->plugin_count; ++index) {
+    if (options->plugin_ids[index] == nullptr) {
+      *error = "plugin ID is null";
+      return false;
+    }
+  }
+  for (size_t index = 0; index < options->instance_extension_count; ++index) {
+    if (options->instance_extensions[index] == nullptr) {
+      *error = "Vulkan instance extension name is null";
+      return false;
+    }
+  }
+  return true;
+}
+
+}  // namespace
+
+struct lattice_gfx_vulkan_renderer {
+  std::unique_ptr<lattice::graphics::VulkanRenderer> implementation;
+};
+
+extern "C" {
+
+uint32_t lattice_gfx_vulkan_abi_version(void) {
+  return LATTICE_GFX_VULKAN_ABI_VERSION;
+}
+
+lattice_gfx_vulkan_renderer *lattice_gfx_vulkan_renderer_create(
+    const lattice_gfx_vulkan_options_v1 *options,
+    const lattice_gfx_vulkan_surface_provider_v1 *surface_provider,
+    char *error_buffer, size_t error_buffer_size) {
+  std::string error;
+  if (!valid_options(options, surface_provider, &error)) {
+    write_error(error_buffer, error_buffer_size, error);
+    return nullptr;
+  }
+  try {
+    std::vector<std::string> extensions;
+    extensions.reserve(options->instance_extension_count);
+    for (size_t index = 0; index < options->instance_extension_count; ++index)
+      extensions.emplace_back(options->instance_extensions[index]);
+    auto result = std::make_unique<lattice_gfx_vulkan_renderer>();
+    result->implementation = std::make_unique<lattice::graphics::VulkanRenderer>(
+        *options, *surface_provider, std::move(extensions));
+    return result.release();
+  } catch (const std::exception& exception) {
+    write_error(error_buffer, error_buffer_size, exception.what());
+    return nullptr;
+  } catch (...) {
+    write_error(error_buffer, error_buffer_size, "unable to allocate Vulkan renderer");
+    return nullptr;
+  }
+}
+
+void lattice_gfx_vulkan_renderer_destroy(lattice_gfx_vulkan_renderer *renderer) {
+  delete renderer;
+}
+
+int lattice_gfx_vulkan_renderer_initialize(lattice_gfx_vulkan_renderer *renderer,
+                                            char *error_buffer,
+                                            size_t error_buffer_size) {
+  if (renderer == nullptr || renderer->implementation == nullptr) return 0;
+  std::string error;
+  const bool result = renderer->implementation->initialize(&error);
+  if (!result) write_error(error_buffer, error_buffer_size, error);
+  return result ? 1 : 0;
+}
+
+void lattice_gfx_vulkan_renderer_set_audio_level(
+    lattice_gfx_vulkan_renderer *renderer, double level) {
+  if (renderer != nullptr && renderer->implementation != nullptr)
+    renderer->implementation->update_audio_level(level);
+}
+
+void lattice_gfx_vulkan_renderer_set_commands(
+    lattice_gfx_vulkan_renderer *renderer,
+    const lattice_render_command_list *commands) {
+  if (renderer != nullptr && renderer->implementation != nullptr)
+    renderer->implementation->update_plugin_commands(commands);
+}
+
+int lattice_gfx_vulkan_renderer_reconcile(lattice_gfx_vulkan_renderer *renderer,
+                                          char *error_buffer,
+                                          size_t error_buffer_size) {
+  if (renderer == nullptr || renderer->implementation == nullptr) return 0;
+  std::string error;
+  const bool result = renderer->implementation->reconcile(&error);
+  if (!result) write_error(error_buffer, error_buffer_size, error);
+  return result ? 1 : 0;
+}
+
+int lattice_gfx_vulkan_renderer_needs_recreate(
+    const lattice_gfx_vulkan_renderer *renderer) {
+  return renderer != nullptr && renderer->implementation != nullptr &&
+                 renderer->implementation->needs_recreate()
+             ? 1
+             : 0;
+}
+
+int lattice_gfx_vulkan_renderer_render_frame(
+    lattice_gfx_vulkan_renderer *renderer, char *error_buffer,
+    size_t error_buffer_size) {
+  if (renderer == nullptr || renderer->implementation == nullptr) return 0;
+  std::string error;
+  const bool result = renderer->implementation->render_frame(&error);
+  if (!result) write_error(error_buffer, error_buffer_size, error);
+  return result ? 1 : 0;
+}
+
+void lattice_gfx_vulkan_renderer_shutdown(lattice_gfx_vulkan_renderer *renderer) {
+  if (renderer != nullptr && renderer->implementation != nullptr)
+    renderer->implementation->shutdown();
+}
+
+}  // extern "C"

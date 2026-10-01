@@ -1,0 +1,62 @@
+project(
+  'lattice-gfx-vulkan',
+  'cpp',
+  version: '0.1.0',
+  meson_version: '>= 1.3.0',
+  default_options: [
+    'warning_level=3',
+    'cpp_std=c++23',
+    'default_library=shared',
+  ],
+)
+
+vulkan_dep = dependency('vulkan', version: '>= 1.2')
+render_dep = dependency('lattice-render', version: '>= 0.1.0')
+freetype_dep = dependency('freetype2', version: '>= 2.10')
+harfbuzz_dep = dependency('harfbuzz', version: '>= 2.6')
+glslc = find_program('glslc')
+
+shader_install_dir = join_paths(
+  get_option('prefix'), get_option('datadir'), 'lattice-gfx-vulkan', 'shaders')
+subdir('shaders')
+
+gfx_library = library(
+  'lattice-gfx-vulkan',
+  [
+    'src/renderer.cpp',
+    'src/vulkan_context.cpp',
+    'src/text_atlas.cpp',
+    'src/api.cpp',
+    shader_targets,
+  ],
+  include_directories: include_directories('include'),
+  cpp_args: [
+    '-DLATTICE_GFX_VULKAN_BUILD',
+    '-DLATTICE_GFX_VULKAN_SHADER_DIR="' + shader_install_dir + '"',
+    '-fvisibility-inlines-hidden',
+  ],
+  dependencies: [vulkan_dep, render_dep, freetype_dep, harfbuzz_dep],
+  version: meson.project_version(),
+  soversion: '0',
+  gnu_symbol_visibility: 'hidden',
+  install: true,
+)
+
+install_headers('include/lattice/gfx/vulkan.h', subdir: 'lattice/gfx')
+
+pkg = import('pkgconfig')
+pkg.generate(
+  gfx_library,
+  name: 'lattice-gfx-vulkan',
+  description: 'Vulkan rendering backend for LatticeDesktop',
+  version: meson.project_version(),
+  subdirs: '.',
+  requires: ['lattice-render', 'vulkan'],
+)
+
+text_tests = executable(
+  'lattice-gfx-vulkan-text-tests',
+  ['tests/text_test.cpp', 'src/text_atlas.cpp'],
+  include_directories: include_directories('src'),
+  dependencies: [freetype_dep, harfbuzz_dep, render_dep],
+)

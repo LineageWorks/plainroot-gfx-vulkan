@@ -1,0 +1,166 @@
+#include "vulkan_context.hpp"
+
+#include <algorithm>
+#include <cstring>
+#include <vector>
+
+namespace lattice::graphics {
+
+namespace {
+
+const char* result_name(VkResult result) {
+  switch (result) {
+    case VK_SUCCESS: return "success";
+    case VK_ERROR_INITIALIZATION_FAILED: return "initialization failed";
+    case VK_ERROR_EXTENSION_NOT_PRESENT: return "extension not present";
+    case VK_ERROR_FEATURE_NOT_PRESENT: return "feature not present";
+    default: return "unknown Vulkan error";
+  }
+}
+
+void set_error(std::string* error, const char* operation, VkResult result) {
+  if (error != nullptr)
+    *error = std::string(operation) + " failed: " + result_name(result);
+}
+
+bool has_device_extension(VkPhysicalDevice device, const char* wanted) {
+  std::uint32_t count = 0;
+  if (vkEnumerateDeviceExtensionProperties(device, nullptr, &count, nullptr) !=
+      VK_SUCCESS)
+    return false;
+  std::vector<VkExtensionProperties> extensions(count);
+  if (vkEnumerateDeviceExtensionProperties(device, nullptr, &count,
+                                           extensions.data()) != VK_SUCCESS)
+    return false;
+  return std::any_of(extensions.begin(), extensions.end(),
+                     [wanted](const VkExtensionProperties& extension) {
+                       return std::strcmp(extension.extensionName, wanted) == 0;
+                     });
+}
+
+}  // namespace
+
+VulkanContext::~VulkanContext() { shutdown(); }
+
+bool VulkanContext::create_instance(
+    const std::vector<const char*>& extensions, std::string* error) {
+  if (extensions.empty()) {
+    if (error != nullptr) *error = "at least one Vulkan instance extension is required";
+    return false;
+  }
+  VkApplicationInfo application{VK_STRUCTURE_TYPE_APPLICATION_INFO};
+  application.pApplicationName = "LatticeDesktop application";
+  application.applicationVersion = VK_MAKE_VERSION(0, 1, 0);
+  application.pEngineName = "lattice";
+  application.engineVersion = VK_MAKE_VERSION(0, 1, 0);
+  application.apiVersion = VK_API_VERSION_1_0;
+
+  VkInstanceCreateInfo create_info{VK_STRUCTURE_TYPE_INSTANCE_CREATE_INFO};
+  create_info.pApplicationInfo = &application;
+  create_info.enabledExtensionCount = static_cast<std::uint32_t>(extensions.size());
+  create_info.ppEnabledExtensionNames = extensions.data();
+  const VkResult result = vkCreateInstance(&create_info, nullptr, &instance_);
+  if (result != VK_SUCCESS) set_error(error, "vkCreateInstance", result);
+  return result == VK_SUCCESS;
+}
+
+bool VulkanContext::select_device(std::span<const VkSurfaceKHR> surfaces,
+                                  std::string* error) {
+  std::uint32_t count = 0;
+  VkResult result = vkEnumeratePhysicalDevices(instance_, &count, nullptr);
+  if (result != VK_SUCCESS || count == 0) {
+    if (result != VK_SUCCESS) set_error(error, "vkEnumeratePhysicalDevices", result);
+    else if (error != nullptr) *error = "no Vulkan physical device is available";
+    return false;
+  }
+  std::vector<VkPhysicalDevice> devices(count);
+  result = vkEnumeratePhysicalDevices(instance_, &count, devices.data());
+  if (result != VK_SUCCESS) {
+    set_error(error, "vkEnumeratePhysicalDevices", result);
+    return false;
+  }
+
+  for (const auto device : devices) {
+    if (!has_device_extension(device, VK_KHR_SWAPCHAIN_EXTENSION_NAME)) continue;
+    std::uint32_t family_count = 0;
+    vkGetPhysicalDeviceQueueFamilyProperties(device, &family_count, nullptr);
+    std::vector<VkQueueFamilyProperties> families(family_count);
+    vkGetPhysicalDeviceQueueFamilyProperties(device, &family_count,
+                                              families.data());
+    for (std::uint32_t family = 0; family < family_count; ++family) {
+      if ((families[family].queueFlags & VK_QUEUE_GRAPHICS_BIT) == 0) continue;
+      bool presents_everywhere = true;
+      for (const auto surface : surfaces) {
+        VkBool32 supports_present = VK_FALSE;
+        result = vkGetPhysicalDeviceSurfaceSupportKHR(device, family, surface,
+                                                       &supports_present);
+        if (result != VK_SUCCESS || supports_present == VK_FALSE) {
+          presents_everywhere = false;
+          break;
+        }
+      }
+      if (presents_everywhere) {
+        physical_device_ = device;
+        queue_family_ = family;
+        return true;
+      }
+    }
+  }
+  if (error != nullptr)
+    *error = "no Vulkan graphics queue can present to every target";
+  return false;
+}
+
+bool VulkanContext::create_device(std::string* error) {
+  constexpr float priority = 1.0F;
+  VkDeviceQueueCreateInfo queue_info{VK_STRUCTURE_TYPE_DEVICE_QUEUE_CREATE_INFO};
+  queue_info.queueFamilyIndex = queue_family_;
+  queue_info.queueCount = 1;
+  queue_info.pQueuePriorities = &priority;
+  const char* extensions[] = {VK_KHR_SWAPCHAIN_EXTENSION_NAME};
+  VkDeviceCreateInfo create_info{VK_STRUCTURE_TYPE_DEVICE_CREATE_INFO};
+  create_info.queueCreateInfoCount = 1;
+  create_info.pQueueCreateInfos = &queue_info;
+  create_info.enabledExtensionCount = 1;
+  create_info.ppEnabledExtensionNames = extensions;
+  const VkResult result =
+      vkCreateDevice(physical_device_, &create_info, nullptr, &device_);
+  if (result != VK_SUCCESS) {
+    set_error(error, "vkCreateDevice", result);
+    return false;
+  }
+  vkGetDeviceQueue(device_, queue_family_, 0, &queue_);
+  return true;
+}
+
+bool VulkanContext::create_command_pool(std::string* error) {
+  VkCommandPoolCreateInfo create_info{VK_STRUCTURE_TYPE_COMMAND_POOL_CREATE_INFO};
+  create_info.flags = VK_COMMAND_POOL_CREATE_RESET_COMMAND_BUFFER_BIT;
+  create_info.queueFamilyIndex = queue_family_;
+  const VkResult result =
+      vkCreateCommandPool(device_, &create_info, nullptr, &command_pool_);
+  if (result != VK_SUCCESS) set_error(error, "vkCreateCommandPool", result);
+  return result == VK_SUCCESS;
+}
+
+VkResult VulkanContext::wait_idle() const {
+  return device_ == VK_NULL_HANDLE ? VK_SUCCESS : vkDeviceWaitIdle(device_);
+}
+
+void VulkanContext::shutdown() {
+  if (device_ != VK_NULL_HANDLE) {
+    (void)vkDeviceWaitIdle(device_);
+    if (command_pool_ != VK_NULL_HANDLE)
+      vkDestroyCommandPool(device_, command_pool_, nullptr);
+    vkDestroyDevice(device_, nullptr);
+  }
+  if (instance_ != VK_NULL_HANDLE) vkDestroyInstance(instance_, nullptr);
+  command_pool_ = VK_NULL_HANDLE;
+  device_ = VK_NULL_HANDLE;
+  instance_ = VK_NULL_HANDLE;
+  physical_device_ = VK_NULL_HANDLE;
+  queue_ = VK_NULL_HANDLE;
+  queue_family_ = 0;
+}
+
+}  // namespace lattice::graphics
