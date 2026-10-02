@@ -80,6 +80,42 @@ typedef struct lattice_gfx_vulkan_image_v1 {
   size_t byte_count;
 } lattice_gfx_vulkan_image_v1;
 
+/* Tightly packed or row-strided straight-alpha RGBA8 input. Pixel bytes are
+ * copied synchronously. A zero row_stride means width * 4; otherwise it must
+ * be at least width * 4. byte_count covers through the final row's pixels. */
+typedef struct lattice_gfx_vulkan_image_data_v1 {
+  uint32_t struct_size;
+  uint32_t width;
+  uint32_t height;
+  size_t row_stride;
+  const uint8_t *rgba;
+  size_t byte_count;
+} lattice_gfx_vulkan_image_data_v1;
+
+/* A target-local frame. Coordinates in commands are logical units with a
+ * top-left origin and positive Y downward. `scale` converts logical units to
+ * physical pixels; target width/height remain physical. The target is
+ * identified by the target_id/user_tag pair used by the surface provider. */
+typedef struct lattice_gfx_vulkan_frame_v1 {
+  uint32_t struct_size;
+  uint64_t target_id;
+  uint64_t target_generation;
+  void *user_tag;
+  float scale;
+  const lattice_render_command_list *commands;
+} lattice_gfx_vulkan_frame_v1;
+
+/* Same target and logical-coordinate contract as frame_v1, with v2 image and
+ * immutable text-layout commands from lattice-render. */
+typedef struct lattice_gfx_vulkan_frame_v2 {
+  uint32_t struct_size;
+  uint64_t target_id;
+  uint64_t target_generation;
+  void *user_tag;
+  float scale;
+  const lattice_render_command_list_v2 *commands;
+} lattice_gfx_vulkan_frame_v2;
+
 typedef struct lattice_gfx_vulkan_options_v1 {
   uint32_t struct_size;
   lattice_gfx_vulkan_settings_v1 default_settings;
@@ -114,6 +150,32 @@ LATTICE_GFX_VULKAN_API int lattice_gfx_vulkan_renderer_set_commands(
     lattice_gfx_vulkan_renderer *renderer,
     const lattice_render_command_list *commands, char *error_buffer,
     size_t error_buffer_size);
+/* Atomically replaces one target's retained scene. An empty list clears it.
+ * Commands are copied and logical coordinates are scaled during preparation.
+ * Failed submissions leave the previous scene intact. */
+LATTICE_GFX_VULKAN_API int lattice_gfx_vulkan_renderer_submit_frame(
+    lattice_gfx_vulkan_renderer *renderer,
+    const lattice_gfx_vulkan_frame_v1 *frame, char *error_buffer,
+    size_t error_buffer_size);
+LATTICE_GFX_VULKAN_API int lattice_gfx_vulkan_renderer_submit_frame_v2(
+    lattice_gfx_vulkan_renderer *renderer,
+    const lattice_gfx_vulkan_frame_v2 *frame, char *error_buffer,
+    size_t error_buffer_size);
+/* Runtime images belong to this renderer. Updates copy pixels and redraw
+ * referencing target frames. Destroy fails while a retained frame references
+ * the image. Creation, update, and destruction require an initialized renderer. */
+LATTICE_GFX_VULKAN_API int lattice_gfx_vulkan_renderer_create_image(
+    lattice_gfx_vulkan_renderer *renderer,
+    const lattice_gfx_vulkan_image_data_v1 *image,
+    lattice_render_image_id *image_id, char *error_buffer,
+    size_t error_buffer_size);
+LATTICE_GFX_VULKAN_API int lattice_gfx_vulkan_renderer_update_image(
+    lattice_gfx_vulkan_renderer *renderer, lattice_render_image_id image_id,
+    const lattice_gfx_vulkan_image_data_v1 *image, char *error_buffer,
+    size_t error_buffer_size);
+LATTICE_GFX_VULKAN_API int lattice_gfx_vulkan_renderer_destroy_image(
+    lattice_gfx_vulkan_renderer *renderer, lattice_render_image_id image_id,
+    char *error_buffer, size_t error_buffer_size);
 LATTICE_GFX_VULKAN_API int lattice_gfx_vulkan_renderer_reconcile(
     lattice_gfx_vulkan_renderer *renderer, char *error_buffer,
     size_t error_buffer_size);

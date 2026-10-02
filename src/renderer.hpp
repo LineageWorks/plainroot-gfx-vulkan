@@ -31,6 +31,15 @@ struct RendererSettings {
   float audio_gain = 1.0F;
 };
 
+struct PreparedCommand {
+  lattice_render_command_v1 command{};
+  std::vector<text::TextQuad> text_quads;
+  std::string owned_text;
+  std::vector<double> owned_spectrum;
+  lattice_render_image_id image_id = 0;
+  float image_uv[4]{0.0F, 0.0F, 1.0F, 1.0F};
+};
+
 struct RenderTarget {
   std::uint64_t target_id = 0;
   void* user_tag = nullptr;
@@ -54,6 +63,16 @@ class VulkanRenderer final {
   bool update_audio_level(double level, std::string* error);
   bool update_commands(const lattice_render_command_list* commands,
                        std::string* error);
+  bool submit_frame(const lattice_gfx_vulkan_frame_v1& frame,
+                    std::string* error);
+  bool submit_frame_v2(const lattice_gfx_vulkan_frame_v2& frame,
+                       std::string* error);
+  bool create_image(const lattice_gfx_vulkan_image_data_v1& source,
+                    lattice_render_image_id* image_id, std::string* error);
+  bool update_image(lattice_render_image_id image_id,
+                    const lattice_gfx_vulkan_image_data_v1& source,
+                    std::string* error);
+  bool destroy_image(lattice_render_image_id image_id, std::string* error);
   bool reconcile(std::string* error);
   bool needs_recreate() const { return needs_recreate_; }
   void shutdown();
@@ -61,6 +80,9 @@ class VulkanRenderer final {
 
  private:
   struct OutputFrame;
+  struct RuntimeImage;
+  bool upload_runtime_image(const RendererImage& source, RuntimeImage& image,
+                            std::string* error);
   bool get_target(std::size_t index, RenderTarget* target) const;
   bool targets(std::vector<RenderTarget>* result, std::string* error) const;
   bool create_surfaces(std::string* error);
@@ -82,6 +104,7 @@ class VulkanRenderer final {
   RendererSettings default_settings_{};
   std::map<std::string, RendererSettings> output_settings_;
   std::map<std::uint64_t, RendererImage> images_;
+  std::map<lattice_render_image_id, std::unique_ptr<RuntimeImage>> runtime_images_;
   std::vector<std::string> font_paths_;
   std::vector<std::string> instance_extension_storage_;
   bool needs_recreate_ = false;
@@ -92,10 +115,6 @@ class VulkanRenderer final {
   std::array<float, 4> scene_clear_color_{0.0F, 0.0F, 0.0F, 1.0F};
   std::map<std::uint64_t, std::array<float, 4>> target_clear_colors_;
   std::map<void*, std::array<float, 4>> tagged_target_clear_colors_;
-  struct PreparedCommand {
-    lattice_render_command_v1 command{};
-    std::vector<text::TextQuad> text_quads;
-  };
   std::vector<PreparedCommand> scene_commands_;
   lattice_render_command_list* scene_command_snapshot_ = nullptr;
   text::TextAtlas text_atlas_;

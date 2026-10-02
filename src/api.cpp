@@ -179,6 +179,97 @@ int lattice_gfx_vulkan_renderer_set_commands(
   return 0;
 }
 
+int lattice_gfx_vulkan_renderer_submit_frame(
+    lattice_gfx_vulkan_renderer *renderer,
+    const lattice_gfx_vulkan_frame_v1 *frame, char *error_buffer,
+    size_t error_buffer_size) {
+  if (renderer == nullptr || renderer->implementation == nullptr ||
+      frame == nullptr || frame->struct_size < sizeof(*frame)) return 0;
+  std::string error;
+  try {
+    if (renderer->implementation->submit_frame(*frame, &error)) return 1;
+  } catch (const std::exception& exception) {
+    error = exception.what();
+  } catch (...) {
+    error = "unexpected exception while submitting target frame";
+  }
+  write_error(error_buffer, error_buffer_size, error);
+  return 0;
+}
+
+int lattice_gfx_vulkan_renderer_submit_frame_v2(
+    lattice_gfx_vulkan_renderer *renderer,
+    const lattice_gfx_vulkan_frame_v2 *frame, char *error_buffer,
+    size_t error_buffer_size) {
+  if (renderer == nullptr || renderer->implementation == nullptr ||
+      frame == nullptr || frame->struct_size < sizeof(*frame)) return 0;
+  std::string error;
+  try {
+    if (renderer->implementation->submit_frame_v2(*frame, &error)) return 1;
+  } catch (const std::exception& exception) {
+    error = exception.what();
+  } catch (...) {
+    error = "unexpected exception while submitting extended target frame";
+  }
+  write_error(error_buffer, error_buffer_size, error);
+  return 0;
+}
+
+int lattice_gfx_vulkan_renderer_create_image(
+    lattice_gfx_vulkan_renderer *renderer,
+    const lattice_gfx_vulkan_image_data_v1 *image,
+    lattice_render_image_id *image_id, char *error_buffer,
+    size_t error_buffer_size) {
+  if (renderer == nullptr || renderer->implementation == nullptr ||
+      image == nullptr || image_id == nullptr) return 0;
+  std::string error;
+  try {
+    if (renderer->implementation->create_image(*image, image_id, &error))
+      return 1;
+  } catch (const std::exception& exception) {
+    error = exception.what();
+  } catch (...) {
+    error = "unexpected exception while creating runtime image";
+  }
+  write_error(error_buffer, error_buffer_size, error);
+  return 0;
+}
+
+int lattice_gfx_vulkan_renderer_update_image(
+    lattice_gfx_vulkan_renderer *renderer, lattice_render_image_id image_id,
+    const lattice_gfx_vulkan_image_data_v1 *image, char *error_buffer,
+    size_t error_buffer_size) {
+  if (renderer == nullptr || renderer->implementation == nullptr ||
+      image == nullptr) return 0;
+  std::string error;
+  try {
+    if (renderer->implementation->update_image(image_id, *image, &error))
+      return 1;
+  } catch (const std::exception& exception) {
+    error = exception.what();
+  } catch (...) {
+    error = "unexpected exception while updating runtime image";
+  }
+  write_error(error_buffer, error_buffer_size, error);
+  return 0;
+}
+
+int lattice_gfx_vulkan_renderer_destroy_image(
+    lattice_gfx_vulkan_renderer *renderer, lattice_render_image_id image_id,
+    char *error_buffer, size_t error_buffer_size) {
+  if (renderer == nullptr || renderer->implementation == nullptr) return 0;
+  std::string error;
+  try {
+    if (renderer->implementation->destroy_image(image_id, &error)) return 1;
+  } catch (const std::exception& exception) {
+    error = exception.what();
+  } catch (...) {
+    error = "unexpected exception while destroying runtime image";
+  }
+  write_error(error_buffer, error_buffer_size, error);
+  return 0;
+}
+
 int lattice_gfx_vulkan_renderer_reconcile(lattice_gfx_vulkan_renderer *renderer,
                                           char *error_buffer,
                                           size_t error_buffer_size) {

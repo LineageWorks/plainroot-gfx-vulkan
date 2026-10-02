@@ -1,9 +1,12 @@
 #pragma once
 
 #include <lattice/render/render.h>
+#include <lattice/render/text.h>
 
 #include <array>
 #include <cstdint>
+#include <map>
+#include <memory>
 #include <string>
 #include <string_view>
 #include <unordered_map>
@@ -35,10 +38,13 @@ class TextAtlas final {
   TextAtlas(const TextAtlas&) = delete;
   TextAtlas& operator=(const TextAtlas&) = delete;
 
-  bool available() const { return !faces_.empty(); }
+  bool available() const { return library_ != nullptr; }
   bool configure(const std::vector<std::string>& font_paths,
                  std::string* error);
   bool layout(const render::Command& command,
+              std::vector<TextQuad>* quads);
+  bool layout(const lattice_render_text_layout* layout,
+              const render::Command& command, float scale,
               std::vector<TextQuad>* quads);
   std::uint64_t generation() const { return generation_; }
   const std::vector<std::uint8_t>& pixels() const { return pixels_; }
@@ -66,6 +72,8 @@ class TextAtlas final {
     void* hb_font = nullptr;
   };
   std::vector<FontFace> faces_;
+  std::map<std::uint64_t, std::uint32_t> layout_faces_;
+  std::vector<std::shared_ptr<std::vector<std::uint8_t>>> layout_font_bytes_;
   std::unordered_map<std::uint64_t, Glyph> glyphs_;
   std::vector<std::uint8_t> pixels_;
   std::uint32_t pack_x_ = 1;

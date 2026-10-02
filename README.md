@@ -17,18 +17,33 @@ status and write an error message when the supplied buffer is non-null. The
 renderer must be initialized before setting audio or scene commands and before
 rendering; after `shutdown()` it can be initialized again.
 
-`lattice-render` command lists are backend-neutral, but the current Vulkan
-adapter is still an early scene renderer rather than the final UI drawing API:
+`lattice-render` command lists are backend-neutral. The additive frame API
+submits one target scene atomically and carries an explicit content scale.
+Frame commands use logical units with a top-left origin and positive Y down;
+the scale converts them to physical pixels, while provider target extents stay
+in physical pixels. Text Y is the baseline. Legacy `set_commands()` remains a
+renderer-wide pixel-space interface and clears any target-local frame
+overrides when called.
 
-- Commands are replaced as one renderer-wide list. `target_id` and `user_tag`
-  route commands to targets, but there is no per-target atomic submission yet.
-- RGBA image data is provided at renderer creation and associated with a
-  target. There are no runtime image handles or image draw commands yet.
-- Text uses the renderer's private glyph atlas. There is no public text metrics,
-  shaping, glyph-run, fallback, or accessibility contract for UI consumers.
-- Coordinates are surface pixels; scale-factor policy and logical UI units are
-  left to the host. Color values are finite normalized RGBA, with backend
-  blending behavior owned by this Vulkan implementation.
+The renderer remains an early scene renderer rather than the final UI drawing
+API:
+
+- The frame API can replace one target's scene per call, validating target
+  identity and surface generation. Target identity is the `(target_id,
+  user_tag)` pair; `user_tag` remains borrowed host metadata. New hosts should
+  use unique nonzero target IDs and leave `user_tag` for host identity data.
+- Image pixels can be created, updated, and destroyed at runtime as copied
+  straight-alpha RGBA8 resources. Extended image commands draw normalized UV
+  rectangles in painter's order; destruction fails while a retained target
+  frame still references an image.
+- `lattice-render/text.h` provides reusable CPU shaping, metrics, positioned
+  glyphs, UTF-8 clusters, and exact font bytes. The extended text-layout
+  command rasterizes those glyph IDs into the Vulkan atlas without reshaping.
+  Paragraph bidi, fallback, wrapping, and caret navigation remain UI policy.
+- Command colors are finite normalized RGBA, with blending behavior owned by
+  this Vulkan implementation. Runtime images use straight-alpha RGBA8. A
+  transparent target requires Vulkan premultiplied composite-alpha support so
+  the compositor receives the premultiplied output produced by the blend pass.
 - Damage is tracked independently for every acquired swapchain image. Each
   scene change is accumulated for all images; an image's pending region is
   consumed after its submission, while other images catch up when acquired.
@@ -37,15 +52,12 @@ adapter is still an early scene renderer rather than the final UI drawing API:
   or owned by the renderer and must remain a stable value while submitted
   commands refer to it.
 
-Before `lattice-ui` depends on this API broadly, the next boundary should add
-per-target frame submission, generic image resource create/update/destroy and
-draw commands, explicit logical-coordinate/scale and alpha semantics, and a
-text layout contract that can later be shared by non-Vulkan consumers. Keep
-those contracts in `lattice-render` (or another backend-neutral library), with
-Vulkan resource management private to `lattice-gfx-vulkan`. A UI-style
-resizable-window consumer should validate the contracts before they are treated
-as stable. `lattice-wayland` should remain a separate owner of surfaces, input,
-outputs, scale, and native lifecycle.
+Before `lattice-ui` depends on this API broadly, validate these contracts with
+a small resizable-window consumer and exercise target recreation, fractional
+scales, image updates, and text layout. Keep future input, accessibility, and
+paragraph layout policy in their appropriate shared layers. `lattice-wayland`
+should remain a separate owner of surfaces, input, output scale, and native
+lifecycle.
 
 Build and install after `lattice-render`:
 

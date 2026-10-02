@@ -1,6 +1,7 @@
 #include "renderer.hpp"
 
 #include <algorithm>
+#include <atomic>
 #include <array>
 #include <cmath>
 #include <cstring>
@@ -21,8 +22,29 @@ struct DamageRegion {
   float bottom = 0.0F;
 };
 
+struct VulkanRenderer::RuntimeImage {
+  VkDevice device = VK_NULL_HANDLE;
+  VkImage image = VK_NULL_HANDLE;
+  VkDeviceMemory memory = VK_NULL_HANDLE;
+  VkImageView view = VK_NULL_HANDLE;
+  VkSampler sampler = VK_NULL_HANDLE;
+  VkDescriptorSetLayout layout = VK_NULL_HANDLE;
+  VkDescriptorPool pool = VK_NULL_HANDLE;
+  VkDescriptorSet descriptor = VK_NULL_HANDLE;
+
+  ~RuntimeImage() {
+    if (pool) vkDestroyDescriptorPool(device, pool, nullptr);
+    if (layout) vkDestroyDescriptorSetLayout(device, layout, nullptr);
+    if (sampler) vkDestroySampler(device, sampler, nullptr);
+    if (view) vkDestroyImageView(device, view, nullptr);
+    if (image) vkDestroyImage(device, image, nullptr);
+    if (memory) vkFreeMemory(device, memory, nullptr);
+  }
+};
+
 struct VulkanRenderer::OutputFrame {
   std::uint64_t global_name = 0;
+  std::uint64_t generation = 0;
   void* user_tag = nullptr;
   std::string target_name;
   std::uint32_t target_width = 0;
@@ -66,6 +88,11 @@ struct VulkanRenderer::OutputFrame {
   bool texture_uploaded = false;
   bool dirty = true;
   bool frame_submitted = false;
+  bool has_frame_submission = false;
+  float content_scale = 1.0F;
+  std::vector<PreparedCommand> submitted_commands;
+  bool submitted_clear_valid = false;
+  std::array<float, 4> submitted_clear_color{0.0F, 0.0F, 0.0F, 1.0F};
   DamageRegion initial_damage{};
   std::array<float, 4> clear_color{0.025F, 0.035F, 0.06F, 1.0F};
   bool audio_reactive = false;
@@ -74,6 +101,8 @@ struct VulkanRenderer::OutputFrame {
 };
 
 namespace {
+
+std::atomic<lattice_render_image_id> next_runtime_image_id{1};
 
 const char* result_name(VkResult result) {
   switch (result) {
@@ -114,20 +143,23 @@ std::uint32_t find_memory_type(VkPhysicalDevice physical_device,
 
 VkCompositeAlphaFlagBitsKHR choose_composite_alpha(
     VkCompositeAlphaFlagsKHR supported, bool transparent) {
-  constexpr std::array<VkCompositeAlphaFlagBitsKHR, 3> transparent_choices = {
-      VK_COMPOSITE_ALPHA_POST_MULTIPLIED_BIT_KHR,
+  if (transparent) {
+    // The render pass blends straight-alpha sources into a premultiplied
+    // framebuffer. Advertising POST_MULTIPLIED would multiply its RGB again.
+    return (supported & VK_COMPOSITE_ALPHA_PRE_MULTIPLIED_BIT_KHR) != 0
+               ? VK_COMPOSITE_ALPHA_PRE_MULTIPLIED_BIT_KHR
+               : static_cast<VkCompositeAlphaFlagBitsKHR>(0);
+  }
+  if ((supported & VK_COMPOSITE_ALPHA_OPAQUE_BIT_KHR) != 0)
+    return VK_COMPOSITE_ALPHA_OPAQUE_BIT_KHR;
+  constexpr std::array<VkCompositeAlphaFlagBitsKHR, 3> opaque_fallbacks = {
       VK_COMPOSITE_ALPHA_PRE_MULTIPLIED_BIT_KHR,
+      VK_COMPOSITE_ALPHA_POST_MULTIPLIED_BIT_KHR,
       VK_COMPOSITE_ALPHA_INHERIT_BIT_KHR,
   };
-  constexpr std::array<VkCompositeAlphaFlagBitsKHR, 1> opaque_choices = {
-      VK_COMPOSITE_ALPHA_OPAQUE_BIT_KHR};
-  if (transparent) {
-    for (const auto choice : transparent_choices)
-      if ((supported & choice) != 0) return choice;
-  } else if ((supported & opaque_choices[0]) != 0) {
-    return opaque_choices[0];
-  }
-  return VK_COMPOSITE_ALPHA_OPAQUE_BIT_KHR;
+  for (const auto choice : opaque_fallbacks)
+    if ((supported & choice) != 0) return choice;
+  return static_cast<VkCompositeAlphaFlagBitsKHR>(0);
 }
 
 bool read_shader(const char* name, std::vector<std::uint32_t>* code,
@@ -175,6 +207,28 @@ bool render_command_equal(const lattice_render_command_v1& left,
           (left.spectrum != nullptr && right.spectrum != nullptr &&
            std::equal(left.spectrum, left.spectrum + left.spectrum_count,
                       right.spectrum)));
+}
+
+bool prepared_command_equal(const PreparedCommand& left,
+                           const PreparedCommand& right) {
+  if (!render_command_equal(left.command, right.command) ||
+      left.image_id != right.image_id ||
+      !std::equal(std::begin(left.image_uv), std::end(left.image_uv),
+                  std::begin(right.image_uv)) ||
+      left.text_quads.size() != right.text_quads.size())
+    return false;
+  for (std::size_t index = 0; index < left.text_quads.size(); ++index) {
+    const auto& a = left.text_quads[index];
+    const auto& b = right.text_quads[index];
+    if (a.x != b.x || a.y != b.y || a.width != b.width ||
+        a.height != b.height || a.has_clip != b.has_clip ||
+        a.clip_x != b.clip_x || a.clip_y != b.clip_y ||
+        a.clip_width != b.clip_width || a.clip_height != b.clip_height ||
+        !std::equal(a.uv.begin(), a.uv.end(), b.uv.begin()) ||
+        !std::equal(a.color.begin(), a.color.end(), b.color.begin()))
+      return false;
+  }
+  return true;
 }
 
 bool render_commands_equal(const lattice_render_command_list* left,
@@ -299,9 +353,10 @@ void mark_command_damage(const lattice_render_command_v1& command,
   float right = command.x + command.width;
   float bottom = command.y + command.height;
   if (command.type == LATTICE_RENDER_COMMAND_SPECTRUM_BARS) {
-    // Bars have a three-pixel minimum, so short visualizers can extend above
-    // the nominal rectangle.
-    top = command.y + command.height - std::max(3.0F, command.height);
+    // The minimum bar height is three logical units for target frames and
+    // three pixels for the legacy pixel-space scene.
+    const float minimum = 3.0F * output.content_scale;
+    top = command.y + command.height - std::max(minimum, command.height);
   }
   if (command.has_clip) {
     const auto clip = quantized_clip(output, command.clip_x, command.clip_y,
@@ -373,7 +428,11 @@ bool VulkanRenderer::update_commands(
     if (error != nullptr) *error = "commands require a ready renderer and a non-null list";
     return false;
   }
-  if (render_commands_equal(scene_command_snapshot_, commands)) return true;
+  const bool has_target_overrides = std::any_of(
+      outputs_.begin(), outputs_.end(),
+      [](const auto& output) { return output->has_frame_submission; });
+  if (!has_target_overrides &&
+      render_commands_equal(scene_command_snapshot_, commands)) return true;
 
   lattice_render_command_list* replacement =
       lattice_render_command_list_create();
@@ -436,6 +495,13 @@ bool VulkanRenderer::update_commands(
   }
 
   for (auto& output : outputs_) {
+    if (output->has_frame_submission) {
+      for (const auto& old : output->submitted_commands)
+        mark_command_damage(old.command, &old.text_quads, *output);
+      output->submitted_commands.clear();
+      output->has_frame_submission = false;
+      output->content_scale = 1.0F;
+    }
     const auto changed_count = std::max(scene_commands_.size(),
                                         prepared_commands.size());
     for (std::size_t index = 0; index < changed_count; ++index) {
@@ -464,11 +530,544 @@ bool VulkanRenderer::update_commands(
   return true;
 }
 
+bool VulkanRenderer::submit_frame(const lattice_gfx_vulkan_frame_v1& frame,
+                                  std::string* error) {
+  if (!ready_ || frame.commands == nullptr || frame.target_id == 0 ||
+      !std::isfinite(frame.scale) || frame.scale <= 0.0F) {
+    if (error != nullptr)
+      *error = "frame requires a ready renderer, target, command list, and positive finite scale";
+    return false;
+  }
+  auto output_it = std::find_if(outputs_.begin(), outputs_.end(),
+      [&](const auto& output) {
+        return output->global_name == frame.target_id &&
+               output->user_tag == frame.user_tag;
+      });
+  if (output_it == outputs_.end() ||
+      (*output_it)->surface_generation != frame.target_generation) {
+    if (error != nullptr) *error = "frame target is unknown or its generation is stale";
+    return false;
+  }
+
+  std::vector<PreparedCommand> replacement;
+  bool clear_valid = false;
+  std::array<float, 4> clear_color{0.0F, 0.0F, 0.0F, 1.0F};
+  const auto count = lattice_render_command_list_count(frame.commands);
+  try {
+    replacement.reserve(count);
+    for (size_t index = 0; index < count; ++index) {
+      lattice_render_command_v1 command{};
+      command.struct_size = sizeof(command);
+      if (!lattice_render_command_list_get(frame.commands, index, &command)) {
+        if (error != nullptr) *error = "unable to read frame command";
+        return false;
+      }
+      if ((command.target_id != 0 && command.target_id != frame.target_id) ||
+          (command.user_tag != nullptr && command.user_tag != frame.user_tag)) {
+        if (error != nullptr) *error = "frame command routes to a different target";
+        return false;
+      }
+      command.target_id = frame.target_id;
+      command.user_tag = frame.user_tag;
+      command.x *= frame.scale;
+      command.y *= frame.scale;
+      command.width *= frame.scale;
+      command.height *= frame.scale;
+      command.bar_gap *= frame.scale;
+      command.corner_radius *= frame.scale;
+      command.font_size *= frame.scale;
+      if (command.has_clip != 0) {
+        command.clip_x *= frame.scale;
+        command.clip_y *= frame.scale;
+        command.clip_width *= frame.scale;
+        command.clip_height *= frame.scale;
+      }
+      command.struct_size = sizeof(command);
+      if (!lattice_render_command_validate_v1(&command)) {
+        if (error != nullptr) *error = "scaled frame command is outside supported coordinate limits";
+        return false;
+      }
+      PreparedCommand prepared;
+      prepared.command = command;
+      if (command.type == LATTICE_RENDER_COMMAND_TEXT)
+        prepared.owned_text = command.text;
+      if (command.type == LATTICE_RENDER_COMMAND_SPECTRUM_BARS)
+        prepared.owned_spectrum.assign(command.spectrum,
+                                       command.spectrum + command.spectrum_count);
+      if (command.type == LATTICE_RENDER_COMMAND_TEXT &&
+          !text_atlas_.layout(command, &prepared.text_quads)) {
+        if (error != nullptr)
+          *error = "unable to prepare submitted text; glyph atlas capacity may be exhausted";
+        return false;
+      }
+      if (command.type == LATTICE_RENDER_COMMAND_CLEAR_COLOR) {
+        std::copy(std::begin(command.color), std::end(command.color),
+                  clear_color.begin());
+        clear_valid = true;
+      }
+      if (command.type == LATTICE_RENDER_COMMAND_CLEAR_COLOR ||
+          command.type == LATTICE_RENDER_COMMAND_RECTANGLE ||
+          command.type == LATTICE_RENDER_COMMAND_TEXT ||
+          command.type == LATTICE_RENDER_COMMAND_SPECTRUM_BARS)
+        replacement.push_back(std::move(prepared));
+    }
+  } catch (...) {
+    if (error != nullptr) *error = "unable to allocate target frame";
+    return false;
+  }
+  for (auto& prepared : replacement) {
+    prepared.command.text = prepared.owned_text.empty()
+                                ? nullptr : prepared.owned_text.c_str();
+    prepared.command.spectrum = prepared.owned_spectrum.empty()
+                                    ? nullptr : prepared.owned_spectrum.data();
+  }
+
+  auto& output = **output_it;
+  if (output.has_frame_submission) {
+    const auto changed = std::max(output.submitted_commands.size(), replacement.size());
+    for (std::size_t index = 0; index < changed; ++index) {
+      const bool old_exists = index < output.submitted_commands.size();
+      const bool new_exists = index < replacement.size();
+      if (old_exists && new_exists && render_command_equal(
+              output.submitted_commands[index].command,
+              replacement[index].command)) continue;
+      if (old_exists) mark_command_damage(
+          output.submitted_commands[index].command,
+          &output.submitted_commands[index].text_quads, output);
+      if (new_exists) mark_command_damage(replacement[index].command,
+                                          &replacement[index].text_quads,
+                                          output);
+    }
+  } else {
+    mark_full_damage(output);
+  }
+  output.submitted_commands.swap(replacement);
+  output.content_scale = frame.scale;
+  output.submitted_clear_valid = clear_valid;
+  output.submitted_clear_color = clear_color;
+  output.has_frame_submission = true;
+  return true;
+}
+
+bool VulkanRenderer::submit_frame_v2(const lattice_gfx_vulkan_frame_v2& frame,
+                                     std::string* error) {
+  if (!ready_ || frame.commands == nullptr || frame.target_id == 0 ||
+      !std::isfinite(frame.scale) || frame.scale <= 0.0F) {
+    if (error != nullptr)
+      *error = "frame requires a ready renderer, target, command list, and positive finite scale";
+    return false;
+  }
+  auto output_it = std::find_if(outputs_.begin(), outputs_.end(),
+      [&](const auto& output) {
+        return output->global_name == frame.target_id &&
+               output->user_tag == frame.user_tag;
+      });
+  if (output_it == outputs_.end() ||
+      (*output_it)->surface_generation != frame.target_generation) {
+    if (error != nullptr) *error = "frame target is unknown or its generation is stale";
+    return false;
+  }
+
+  std::vector<PreparedCommand> replacement;
+  bool clear_valid = false;
+  std::array<float, 4> clear_color{0.0F, 0.0F, 0.0F, 1.0F};
+  const auto count = lattice_render_command_list_v2_count(frame.commands);
+  try {
+    replacement.reserve(count);
+    for (size_t index = 0; index < count; ++index) {
+      lattice_render_command_v2 source{};
+      source.struct_size = sizeof(source);
+      if (!lattice_render_command_list_v2_get(frame.commands, index, &source)) {
+        if (error != nullptr) *error = "unable to read frame command";
+        return false;
+      }
+      auto command = source.base;
+      if ((command.target_id != 0 && command.target_id != frame.target_id) ||
+          (command.user_tag != nullptr && command.user_tag != frame.user_tag)) {
+        if (error != nullptr) *error = "frame command routes to a different target";
+        return false;
+      }
+      command.target_id = frame.target_id;
+      command.user_tag = frame.user_tag;
+      command.x *= frame.scale;
+      command.y *= frame.scale;
+      command.width *= frame.scale;
+      command.height *= frame.scale;
+      command.bar_gap *= frame.scale;
+      command.corner_radius *= frame.scale;
+      command.font_size *= frame.scale;
+      if (command.has_clip != 0) {
+        command.clip_x *= frame.scale;
+        command.clip_y *= frame.scale;
+        command.clip_width *= frame.scale;
+        command.clip_height *= frame.scale;
+      }
+      lattice_render_command_v2 scaled = source;
+      scaled.base = command;
+      scaled.base.struct_size = sizeof(scaled.base);
+      scaled.struct_size = sizeof(scaled);
+      if (!lattice_render_command_v2_validate(&scaled)) {
+        if (error != nullptr) *error = "scaled frame command is outside supported coordinate limits";
+        return false;
+      }
+
+      PreparedCommand prepared;
+      prepared.command = command;
+      if (source.base.type == LATTICE_RENDER_COMMAND_TEXT) {
+        prepared.owned_text = source.base.text;
+        if (!text_atlas_.layout(command, &prepared.text_quads)) {
+          if (error != nullptr) *error = "unable to prepare text command";
+          return false;
+        }
+      } else if (source.base.type == LATTICE_RENDER_COMMAND_SPECTRUM_BARS) {
+        prepared.owned_spectrum.assign(source.base.spectrum,
+                                       source.base.spectrum + source.base.spectrum_count);
+      } else if (source.base.type == LATTICE_RENDER_COMMAND_IMAGE) {
+        if (runtime_images_.find(source.image_id) == runtime_images_.end()) {
+          if (error != nullptr) *error = "frame references an unknown runtime image";
+          return false;
+        }
+        prepared.image_id = source.image_id;
+        std::copy(std::begin(source.uv), std::end(source.uv),
+                  std::begin(prepared.image_uv));
+      } else if (source.base.type == LATTICE_RENDER_COMMAND_TEXT_LAYOUT) {
+        if (!text_atlas_.layout(source.layout, command, frame.scale,
+                                &prepared.text_quads)) {
+          if (error != nullptr) *error = "unable to prepare supplied text layout";
+          return false;
+        }
+        prepared.command.type = LATTICE_RENDER_COMMAND_TEXT;
+        prepared.command.font_size = 0.0F;
+      } else if (source.base.type == LATTICE_RENDER_COMMAND_CLEAR_COLOR) {
+        std::copy(std::begin(command.color), std::end(command.color),
+                  clear_color.begin());
+        clear_valid = true;
+      }
+      if (source.base.type <= LATTICE_RENDER_COMMAND_TEXT_LAYOUT)
+        replacement.push_back(std::move(prepared));
+    }
+  } catch (...) {
+    if (error != nullptr) *error = "unable to allocate target frame";
+    return false;
+  }
+  for (auto& prepared : replacement) {
+    prepared.command.text = prepared.owned_text.empty()
+                                ? nullptr : prepared.owned_text.c_str();
+    prepared.command.spectrum = prepared.owned_spectrum.empty()
+                                    ? nullptr : prepared.owned_spectrum.data();
+  }
+  auto& output = **output_it;
+  if (output.has_frame_submission) {
+    const auto changed = std::max(output.submitted_commands.size(), replacement.size());
+    for (std::size_t index = 0; index < changed; ++index) {
+      const bool old_exists = index < output.submitted_commands.size();
+      const bool new_exists = index < replacement.size();
+      if (old_exists && new_exists && prepared_command_equal(
+              output.submitted_commands[index], replacement[index])) continue;
+      if (old_exists) mark_command_damage(
+          output.submitted_commands[index].command,
+          &output.submitted_commands[index].text_quads, output);
+      if (new_exists) mark_command_damage(replacement[index].command,
+                                          &replacement[index].text_quads,
+                                          output);
+    }
+  } else {
+    mark_full_damage(output);
+  }
+  output.submitted_commands.swap(replacement);
+  output.content_scale = frame.scale;
+  output.submitted_clear_valid = clear_valid;
+  output.submitted_clear_color = clear_color;
+  output.has_frame_submission = true;
+  return true;
+}
+
+namespace {
+bool copy_image_data(const lattice_gfx_vulkan_image_data_v1& source,
+                     RendererImage* destination, std::string* error) {
+  if (source.struct_size < sizeof(source) || source.width == 0 ||
+      source.height == 0 || source.rgba == nullptr || destination == nullptr ||
+      source.width > SIZE_MAX / 4) {
+    if (error != nullptr) *error = "image dimensions or pixel data are invalid";
+    return false;
+  }
+  const size_t row_bytes = static_cast<size_t>(source.width) * 4;
+  const size_t stride = source.row_stride == 0 ? row_bytes : source.row_stride;
+  if (stride < row_bytes || source.height - 1 >
+                                (SIZE_MAX - row_bytes) / stride) {
+    if (error != nullptr) *error = "image row stride overflows its byte buffer";
+    return false;
+  }
+  const size_t required = static_cast<size_t>(source.height - 1) * stride + row_bytes;
+  if (source.byte_count < required ||
+      source.height > SIZE_MAX / row_bytes) {
+    if (error != nullptr) *error = "image byte buffer is too small";
+    return false;
+  }
+  RendererImage replacement;
+  replacement.width = source.width;
+  replacement.height = source.height;
+  replacement.rgba.resize(row_bytes * source.height);
+  for (size_t row = 0; row < source.height; ++row)
+    std::memcpy(replacement.rgba.data() + row * row_bytes,
+                source.rgba + row * stride, row_bytes);
+  *destination = std::move(replacement);
+  return true;
+}
+}  // namespace
+
+bool VulkanRenderer::upload_runtime_image(const RendererImage& source,
+                                           RuntimeImage& image,
+                                           std::string* error) {
+  const auto device = context_.device();
+  image.device = device;
+  VkPhysicalDeviceProperties properties{};
+  vkGetPhysicalDeviceProperties(context_.physical_device(), &properties);
+  if (source.width > properties.limits.maxImageDimension2D ||
+      source.height > properties.limits.maxImageDimension2D) {
+    if (error) *error = "runtime image exceeds the device dimension limit";
+    return false;
+  }
+  const auto check = [&](VkResult result, const char* operation) {
+    if (result == VK_SUCCESS) return true;
+    fail(error, operation, result);
+    return false;
+  };
+  VkImageCreateInfo info{VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO};
+  info.imageType = VK_IMAGE_TYPE_2D;
+  info.format = VK_FORMAT_R8G8B8A8_UNORM;
+  info.extent = {source.width, source.height, 1};
+  info.mipLevels = 1;
+  info.arrayLayers = 1;
+  info.samples = VK_SAMPLE_COUNT_1_BIT;
+  info.tiling = VK_IMAGE_TILING_OPTIMAL;
+  info.usage = VK_IMAGE_USAGE_TRANSFER_DST_BIT | VK_IMAGE_USAGE_SAMPLED_BIT;
+  info.sharingMode = VK_SHARING_MODE_EXCLUSIVE;
+  if (!check(vkCreateImage(device, &info, nullptr, &image.image), "vkCreateImage"))
+    return false;
+  VkMemoryRequirements requirements{};
+  vkGetImageMemoryRequirements(device, image.image, &requirements);
+  const auto memory_type = find_memory_type(context_.physical_device(),
+      requirements.memoryTypeBits, VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT);
+  if (memory_type == UINT32_MAX) {
+    if (error) *error = "no device memory for runtime image";
+    return false;
+  }
+  VkMemoryAllocateInfo allocation{VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO};
+  allocation.allocationSize = requirements.size;
+  allocation.memoryTypeIndex = memory_type;
+  if (!check(vkAllocateMemory(device, &allocation, nullptr, &image.memory), "vkAllocateMemory") ||
+      !check(vkBindImageMemory(device, image.image, image.memory, 0), "vkBindImageMemory"))
+    return false;
+  VkImageViewCreateInfo view{VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO};
+  view.image = image.image;
+  view.viewType = VK_IMAGE_VIEW_TYPE_2D;
+  view.format = info.format;
+  view.subresourceRange = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1};
+  if (!check(vkCreateImageView(device, &view, nullptr, &image.view), "vkCreateImageView"))
+    return false;
+  VkSamplerCreateInfo sampler{VK_STRUCTURE_TYPE_SAMPLER_CREATE_INFO};
+  sampler.magFilter = VK_FILTER_LINEAR;
+  sampler.minFilter = VK_FILTER_LINEAR;
+  sampler.mipmapMode = VK_SAMPLER_MIPMAP_MODE_NEAREST;
+  sampler.addressModeU = sampler.addressModeV = sampler.addressModeW =
+      VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE;
+  if (!check(vkCreateSampler(device, &sampler, nullptr, &image.sampler), "vkCreateSampler"))
+    return false;
+  // Identical to the text pipeline's set layout, so either descriptor can be
+  // bound at set zero without creating a separate graphics pipeline.
+  VkDescriptorSetLayoutBinding binding{};
+  binding.binding = 0;
+  binding.descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
+  binding.descriptorCount = 1;
+  binding.stageFlags = VK_SHADER_STAGE_FRAGMENT_BIT;
+  VkDescriptorSetLayoutCreateInfo layout{VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO};
+  layout.bindingCount = 1;
+  layout.pBindings = &binding;
+  if (!check(vkCreateDescriptorSetLayout(device, &layout, nullptr, &image.layout),
+             "vkCreateDescriptorSetLayout")) return false;
+  VkDescriptorPoolSize pool_size{VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 1};
+  VkDescriptorPoolCreateInfo pool{VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO};
+  pool.maxSets = 1;
+  pool.poolSizeCount = 1;
+  pool.pPoolSizes = &pool_size;
+  if (!check(vkCreateDescriptorPool(device, &pool, nullptr, &image.pool),
+             "vkCreateDescriptorPool")) return false;
+  VkDescriptorSetAllocateInfo descriptor{VK_STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO};
+  descriptor.descriptorPool = image.pool;
+  descriptor.descriptorSetCount = 1;
+  descriptor.pSetLayouts = &image.layout;
+  if (!check(vkAllocateDescriptorSets(device, &descriptor, &image.descriptor),
+             "vkAllocateDescriptorSets")) return false;
+  VkDescriptorImageInfo sampled{image.sampler, image.view,
+                                VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL};
+  VkWriteDescriptorSet write{VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET};
+  write.dstSet = image.descriptor;
+  write.dstBinding = 0;
+  write.descriptorCount = 1;
+  write.descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
+  write.pImageInfo = &sampled;
+  vkUpdateDescriptorSets(device, 1, &write, 0, nullptr);
+
+  struct Upload {
+    VkDevice device;
+    VkCommandPool pool;
+    VkBuffer buffer = VK_NULL_HANDLE;
+    VkDeviceMemory memory = VK_NULL_HANDLE;
+    VkCommandBuffer command = VK_NULL_HANDLE;
+    bool pending = false;
+    ~Upload() {
+      if (pending) vkDeviceWaitIdle(device);
+      if (command) vkFreeCommandBuffers(device, pool, 1, &command);
+      if (buffer) vkDestroyBuffer(device, buffer, nullptr);
+      if (memory) vkFreeMemory(device, memory, nullptr);
+    }
+  } upload{device, context_.command_pool()};
+  VkBufferCreateInfo buffer{VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO};
+  buffer.size = source.rgba.size();
+  buffer.usage = VK_BUFFER_USAGE_TRANSFER_SRC_BIT;
+  buffer.sharingMode = VK_SHARING_MODE_EXCLUSIVE;
+  if (!check(vkCreateBuffer(device, &buffer, nullptr, &upload.buffer), "vkCreateBuffer"))
+    return false;
+  vkGetBufferMemoryRequirements(device, upload.buffer, &requirements);
+  allocation.allocationSize = requirements.size;
+  allocation.memoryTypeIndex = find_memory_type(context_.physical_device(),
+      requirements.memoryTypeBits,
+      VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT);
+  if (allocation.memoryTypeIndex == UINT32_MAX) {
+    if (error) *error = "no host-visible memory for runtime image upload";
+    return false;
+  }
+  if (!check(vkAllocateMemory(device, &allocation, nullptr, &upload.memory), "vkAllocateMemory") ||
+      !check(vkBindBufferMemory(device, upload.buffer, upload.memory, 0), "vkBindBufferMemory"))
+    return false;
+  void* pixels = nullptr;
+  if (!check(vkMapMemory(device, upload.memory, 0, source.rgba.size(), 0, &pixels), "vkMapMemory"))
+    return false;
+  std::memcpy(pixels, source.rgba.data(), source.rgba.size());
+  vkUnmapMemory(device, upload.memory);
+  VkCommandBufferAllocateInfo command{VK_STRUCTURE_TYPE_COMMAND_BUFFER_ALLOCATE_INFO};
+  command.commandPool = upload.pool;
+  command.level = VK_COMMAND_BUFFER_LEVEL_PRIMARY;
+  command.commandBufferCount = 1;
+  if (!check(vkAllocateCommandBuffers(device, &command, &upload.command), "vkAllocateCommandBuffers"))
+    return false;
+  VkCommandBufferBeginInfo begin{VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO};
+  begin.flags = VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT;
+  if (!check(vkBeginCommandBuffer(upload.command, &begin), "vkBeginCommandBuffer"))
+    return false;
+  VkImageMemoryBarrier barrier{VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER};
+  barrier.dstAccessMask = VK_ACCESS_TRANSFER_WRITE_BIT;
+  barrier.oldLayout = VK_IMAGE_LAYOUT_UNDEFINED;
+  barrier.newLayout = VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL;
+  barrier.srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
+  barrier.dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
+  barrier.image = image.image;
+  barrier.subresourceRange = view.subresourceRange;
+  vkCmdPipelineBarrier(upload.command, VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT,
+      VK_PIPELINE_STAGE_TRANSFER_BIT, 0, 0, nullptr, 0, nullptr, 1, &barrier);
+  VkBufferImageCopy region{};
+  region.imageSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1};
+  region.imageExtent = info.extent;
+  vkCmdCopyBufferToImage(upload.command, upload.buffer, image.image,
+      VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, &region);
+  barrier.srcAccessMask = VK_ACCESS_TRANSFER_WRITE_BIT;
+  barrier.dstAccessMask = VK_ACCESS_SHADER_READ_BIT;
+  barrier.oldLayout = VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL;
+  barrier.newLayout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
+  vkCmdPipelineBarrier(upload.command, VK_PIPELINE_STAGE_TRANSFER_BIT,
+      VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT, 0, 0, nullptr, 0, nullptr, 1, &barrier);
+  if (!check(vkEndCommandBuffer(upload.command), "vkEndCommandBuffer")) return false;
+  VkSubmitInfo submit{VK_STRUCTURE_TYPE_SUBMIT_INFO};
+  submit.commandBufferCount = 1;
+  submit.pCommandBuffers = &upload.command;
+  if (!check(vkQueueSubmit(context_.queue(), 1, &submit, VK_NULL_HANDLE), "vkQueueSubmit"))
+    return false;
+  upload.pending = true;
+  if (!check(vkQueueWaitIdle(context_.queue()), "vkQueueWaitIdle")) return false;
+  upload.pending = false;
+  return true;
+}
+
+bool VulkanRenderer::create_image(
+    const lattice_gfx_vulkan_image_data_v1& source,
+    lattice_render_image_id* image_id, std::string* error) {
+  if (!ready_ || image_id == nullptr) {
+    if (error) *error = "an initialized renderer and image output handle are required";
+    return false;
+  }
+  RendererImage pixels;
+  if (!copy_image_data(source, &pixels, error)) return false;
+  auto image = std::make_unique<RuntimeImage>();
+  if (!upload_runtime_image(pixels, *image, error)) return false;
+  auto id = next_runtime_image_id.load(std::memory_order_relaxed);
+  do {
+    if (id == UINT64_MAX) {
+      if (error) *error = "runtime image handle space is exhausted";
+      return false;
+    }
+  } while (!next_runtime_image_id.compare_exchange_weak(id, id + 1,
+                                                       std::memory_order_relaxed));
+  runtime_images_.emplace(id, std::move(image));
+  *image_id = id;
+  return true;
+}
+
+bool VulkanRenderer::update_image(
+    lattice_render_image_id image_id,
+    const lattice_gfx_vulkan_image_data_v1& source, std::string* error) {
+  auto found = runtime_images_.find(image_id);
+  if (!ready_ || image_id == 0 || found == runtime_images_.end()) {
+    if (error) *error = "runtime image handle is unknown or renderer is not initialized";
+    return false;
+  }
+  RendererImage pixels;
+  if (!copy_image_data(source, &pixels, error)) return false;
+  auto replacement = std::make_unique<RuntimeImage>();
+  if (!upload_runtime_image(pixels, *replacement, error)) return false;
+  // The synchronous queue upload also completes all previous draws before the
+  // old image and descriptor are destroyed. Failed uploads leave it untouched.
+  found->second = std::move(replacement);
+  for (auto& output : outputs_) {
+    for (const auto& prepared : output->submitted_commands) {
+      if (prepared.image_id == image_id) {
+        mark_full_damage(*output);
+        break;
+      }
+    }
+  }
+  return true;
+}
+
+bool VulkanRenderer::destroy_image(lattice_render_image_id image_id,
+                                   std::string* error) {
+  if (!ready_ || image_id == 0 || !runtime_images_.contains(image_id)) {
+    if (error) *error = "runtime image handle is unknown or renderer is not initialized";
+    return false;
+  }
+  for (const auto& output : outputs_) {
+    for (const auto& prepared : output->submitted_commands) {
+      if (prepared.image_id == image_id) {
+        if (error) *error = "runtime image is still referenced by a retained target frame";
+        return false;
+      }
+    }
+  }
+  const auto result = context_.wait_idle();
+  if (result != VK_SUCCESS) {
+    fail(error, "vkDeviceWaitIdle", result);
+    return false;
+  }
+  runtime_images_.erase(image_id);
+  return true;
+}
+
 void VulkanRenderer::shutdown() {
   ready_ = false;
   context_.wait_idle();
   for (auto& output : outputs_) destroy_output_frame(*output);
   outputs_.clear();
+  runtime_images_.clear();
   if (text_atlas_staging_buffer_ != VK_NULL_HANDLE)
     vkDestroyBuffer(context_.device(), text_atlas_staging_buffer_, nullptr);
   if (text_atlas_staging_memory_ != VK_NULL_HANDLE)
@@ -544,8 +1143,39 @@ bool VulkanRenderer::reconcile(std::string* error) {
   std::vector<RenderTarget> current_targets;
   if (!targets(&current_targets, error)) return false;
   const bool force_recreate = needs_recreate_;
+  struct RetainedFrame {
+    std::uint64_t target_id = 0;
+    std::uint64_t generation = 0;
+    void* user_tag = nullptr;
+    float scale = 1.0F;
+    bool clear_valid = false;
+    std::array<float, 4> clear_color{};
+    std::vector<PreparedCommand> commands;
+  };
+  std::vector<RetainedFrame> retained_frames;
   if (force_recreate) {
-    for (auto& output : outputs_) destroy_output_frame(*output);
+    for (auto& output : outputs_) {
+      const auto target = std::find_if(current_targets.begin(), current_targets.end(),
+          [&](const auto& value) {
+            return value.target_id == output->global_name &&
+                   value.user_tag == output->user_tag &&
+                   value.generation == output->surface_generation &&
+                   (value.flags & LATTICE_GFX_VULKAN_TARGET_CLOSED) == 0 &&
+                   (value.flags & LATTICE_GFX_VULKAN_TARGET_CONFIGURED) != 0;
+          });
+      if (target != current_targets.end() && output->has_frame_submission) {
+        RetainedFrame retained;
+        retained.target_id = output->global_name;
+        retained.user_tag = output->user_tag;
+        retained.generation = output->surface_generation;
+        retained.scale = output->content_scale;
+        retained.clear_valid = output->submitted_clear_valid;
+        retained.clear_color = output->submitted_clear_color;
+        retained.commands = std::move(output->submitted_commands);
+        retained_frames.push_back(std::move(retained));
+      }
+      destroy_output_frame(*output);
+    }
     outputs_.clear();
   }
   for (auto it = outputs_.begin(); it != outputs_.end();) {
@@ -583,6 +1213,29 @@ bool VulkanRenderer::reconcile(std::string* error) {
       destroy_output_frame(*outputs_.back());
       outputs_.pop_back();
       return false;
+    }
+    if (force_recreate) {
+      const auto retained = std::find_if(retained_frames.begin(), retained_frames.end(),
+          [&](const auto& value) {
+            return value.target_id == target.target_id &&
+                   value.user_tag == target.user_tag &&
+                   value.generation == target.generation;
+          });
+      if (retained != retained_frames.end()) {
+        auto& output = *outputs_.back();
+        output.submitted_commands = std::move(retained->commands);
+        for (auto& command : output.submitted_commands) {
+          command.command.text = command.owned_text.empty()
+                                     ? nullptr : command.owned_text.c_str();
+          command.command.spectrum = command.owned_spectrum.empty()
+                                         ? nullptr : command.owned_spectrum.data();
+        }
+        output.content_scale = retained->scale;
+        output.submitted_clear_valid = retained->clear_valid;
+        output.submitted_clear_color = retained->clear_color;
+        output.has_frame_submission = true;
+        mark_full_damage(output);
+      }
     }
   }
   needs_recreate_ = false;
@@ -955,6 +1608,13 @@ bool VulkanRenderer::create_output_frame(const RenderTarget& target,
   swapchain_info.preTransform = capabilities.currentTransform;
   swapchain_info.compositeAlpha = choose_composite_alpha(
       capabilities.supportedCompositeAlpha, output->transparent_target);
+  if (swapchain_info.compositeAlpha == 0) {
+    if (error != nullptr)
+      *error = output->transparent_target
+          ? "transparent target requires premultiplied composite alpha support"
+          : "opaque target requires opaque composite alpha support";
+    return false;
+  }
   swapchain_info.presentMode = VK_PRESENT_MODE_FIFO_KHR;
   // Retained per-image damage requires every swapchain pixel to remain valid
   // even when the surface is obscured.
@@ -1317,7 +1977,7 @@ bool VulkanRenderer::create_text_resources(OutputFrame& output,
   vkUpdateDescriptorSets(context_.device(), 1, &write, 0, nullptr);
   VkPushConstantRange push_constants{};
   push_constants.stageFlags = VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT;
-  push_constants.size = sizeof(float) * 12;
+  push_constants.size = sizeof(float) * 13;
   VkPipelineLayoutCreateInfo layout_info{VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO};
   layout_info.setLayoutCount = 1;
   layout_info.pSetLayouts = &output.text_descriptor_set_layout;
@@ -1815,19 +2475,45 @@ bool VulkanRenderer::render_output(OutputFrame& output, std::string* error) {
         if (set_draw_scissor(quad.has_clip, quad.clip_x, quad.clip_y,
                              quad.clip_width, quad.clip_height))
           continue;
-        const float rectangle[12] = {
+        const float rectangle[13] = {
             2.0F * quad.x / static_cast<float>(output.extent.width) - 1.0F,
             2.0F * quad.y / static_cast<float>(output.extent.height) - 1.0F,
             2.0F * quad.width / static_cast<float>(output.extent.width),
             2.0F * quad.height / static_cast<float>(output.extent.height),
             quad.uv[0], quad.uv[1], quad.uv[2], quad.uv[3],
-            quad.color[0], quad.color[1], quad.color[2], quad.color[3]};
+            quad.color[0], quad.color[1], quad.color[2], quad.color[3], 0.0F};
         vkCmdPushConstants(
             output.command_buffer, output.text_pipeline_layout,
             VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT, 0,
             sizeof(rectangle), rectangle);
         vkCmdDraw(output.command_buffer, 6, 1, 0, 0);
       }
+      vkCmdSetScissor(output.command_buffer, 0, 1, &scissor);
+    };
+    const auto draw_image = [&](const PreparedCommand& prepared) {
+      const auto image = runtime_images_.find(prepared.image_id);
+      if (image == runtime_images_.end() || output.text_pipeline == VK_NULL_HANDLE)
+        return;
+      const auto& command = prepared.command;
+      if (set_draw_scissor(command.has_clip, command.clip_x, command.clip_y,
+                           command.clip_width, command.clip_height)) return;
+      vkCmdBindPipeline(output.command_buffer, VK_PIPELINE_BIND_POINT_GRAPHICS,
+                        output.text_pipeline);
+      vkCmdBindDescriptorSets(output.command_buffer, VK_PIPELINE_BIND_POINT_GRAPHICS,
+          output.text_pipeline_layout, 0, 1, &image->second->descriptor, 0, nullptr);
+      const float rectangle[13] = {
+          2.0F * command.x / static_cast<float>(output.extent.width) - 1.0F,
+          2.0F * command.y / static_cast<float>(output.extent.height) - 1.0F,
+          2.0F * command.width / static_cast<float>(output.extent.width),
+          2.0F * command.height / static_cast<float>(output.extent.height),
+          prepared.image_uv[0], prepared.image_uv[1],
+          prepared.image_uv[2], prepared.image_uv[3],
+          command.color[0], command.color[1], command.color[2], command.color[3],
+          1.0F};
+      vkCmdPushConstants(output.command_buffer, output.text_pipeline_layout,
+          VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT,
+          0, sizeof(rectangle), rectangle);
+      vkCmdDraw(output.command_buffer, 6, 1, 0, 0);
       vkCmdSetScissor(output.command_buffer, 0, 1, &scissor);
     };
     const auto draw_rectangle = [&](const render::Command& command) {
@@ -1879,7 +2565,8 @@ bool VulkanRenderer::render_output(OutputFrame& output, std::string* error) {
         bar.color[1] *= 0.35F + 0.45F * static_cast<float>(value);
         bar.color[2] *= 1.0F - static_cast<float>(value);
         bar.x = command.x + static_cast<float>(index) * (bar_width + command.bar_gap);
-        bar.height = std::max(3.0F, command.height * static_cast<float>(value));
+        bar.height = std::max(3.0F * output.content_scale,
+                              command.height * static_cast<float>(value));
         bar.y = command.y + command.height - bar.height;
         bar.width = bar_width;
         bar.corner_radius = command.corner_radius;
@@ -1892,12 +2579,17 @@ bool VulkanRenderer::render_output(OutputFrame& output, std::string* error) {
       }
     };
     const auto draw_target_commands = [&](bool draw_rectangles) {
-      for (const auto& prepared : scene_commands_) {
+      const auto& active_commands = output.has_frame_submission
+                                        ? output.submitted_commands
+                                        : scene_commands_;
+      for (const auto& prepared : active_commands) {
         const auto& command = prepared.command;
         if (!command_targets_output(command, output) ||
             command.type == LATTICE_RENDER_COMMAND_CLEAR_COLOR)
           continue;
-        if (command.type == LATTICE_RENDER_COMMAND_RECTANGLE) {
+        if (command.type == LATTICE_RENDER_COMMAND_IMAGE) {
+          draw_image(prepared);
+        } else if (command.type == LATTICE_RENDER_COMMAND_RECTANGLE) {
           if (draw_rectangles) draw_rectangle(command);
         } else if (command.type == LATTICE_RENDER_COMMAND_SPECTRUM_BARS) {
           if (draw_rectangles) draw_spectrum_bars(command);
@@ -1929,15 +2621,17 @@ bool VulkanRenderer::render_output(OutputFrame& output, std::string* error) {
       if (!output.transparent_target) {
         const auto surface_color = tagged_target_clear_colors_.find(output.user_tag);
         const auto output_color = target_clear_colors_.find(output.global_name);
-        const auto& base_color = surface_color != tagged_target_clear_colors_.end()
-                                     ? surface_color->second
-                                     : output_color != target_clear_colors_.end()
-                                           ? output_color->second
-                                           : scene_clear_color_valid_ ? scene_clear_color_
-                                                                  : output.clear_color;
+        const std::array<float, 4>* base_color = &output.clear_color;
+        if (scene_clear_color_valid_) base_color = &scene_clear_color_;
+        if (output_color != target_clear_colors_.end())
+          base_color = &output_color->second;
+        if (surface_color != tagged_target_clear_colors_.end())
+          base_color = &surface_color->second;
+        if (output.has_frame_submission && output.submitted_clear_valid)
+          base_color = &output.submitted_clear_color;
         const float base_rect[12] = {
-            -1.0F, -1.0F, 2.0F, 2.0F, base_color[0], base_color[1],
-            base_color[2], base_color[3], 0.0F, 0.0F, 0.0F, 0.0F};
+            -1.0F, -1.0F, 2.0F, 2.0F, (*base_color)[0], (*base_color)[1],
+            (*base_color)[2], (*base_color)[3], 0.0F, 0.0F, 0.0F, 0.0F};
         vkCmdPushConstants(output.command_buffer, output.solid_pipeline_layout,
                            VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT,
                            0, sizeof(base_rect), base_rect);

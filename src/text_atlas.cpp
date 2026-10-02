@@ -6,6 +6,8 @@
 #include <hb.h>
 
 #include <algorithm>
+#include <cmath>
+#include <climits>
 #include <filesystem>
 
 namespace lattice::text {
@@ -30,6 +32,8 @@ void TextAtlas::release_faces() {
     if (font.face != nullptr) FT_Done_Face(static_cast<FT_Face>(font.face));
   }
   faces_.clear();
+  layout_faces_.clear();
+  layout_font_bytes_.clear();
 }
 
 bool TextAtlas::configure(const std::vector<std::string>& font_paths,
@@ -68,8 +72,10 @@ bool TextAtlas::configure(const std::vector<std::string>& font_paths,
     faces_.push_back({face, hb_font});
   }
   if (faces_.empty()) {
-    if (error != nullptr) *error = "unable to load any configured font";
-    return false;
+    // Runtime lattice-render text layouts carry their own exact font bytes.
+    // Keep renderer initialization independent of machine-installed fonts;
+    // legacy string commands report a preparation failure if none are loaded.
+    return true;
   }
   return true;
 }
@@ -90,6 +96,25 @@ bool TextAtlas::ensure_glyph(std::uint32_t size, std::uint32_t face_index,
       FT_Load_Glyph(face, glyph_id, FT_LOAD_RENDER) != 0)
     return false;
   const auto& bitmap = face->glyph->bitmap;
+  if (bitmap.pixel_mode != FT_PIXEL_MODE_GRAY &&
+      bitmap.pixel_mode != FT_PIXEL_MODE_MONO &&
+      bitmap.pixel_mode != FT_PIXEL_MODE_GRAY2 &&
+      bitmap.pixel_mode != FT_PIXEL_MODE_GRAY4 &&
+      bitmap.pixel_mode != FT_PIXEL_MODE_BGRA)
+    return false;
+  const auto pitch = static_cast<std::size_t>(
+      bitmap.pitch < 0 ? -static_cast<long long>(bitmap.pitch) : bitmap.pitch);
+  const std::size_t source_row_bytes = bitmap.pixel_mode == FT_PIXEL_MODE_MONO
+      ? (bitmap.width + 7U) / 8U
+      : bitmap.pixel_mode == FT_PIXEL_MODE_GRAY2
+          ? (bitmap.width + 3U) / 4U
+          : bitmap.pixel_mode == FT_PIXEL_MODE_GRAY4
+              ? (bitmap.width + 1U) / 2U
+              : bitmap.pixel_mode == FT_PIXEL_MODE_BGRA
+                  ? static_cast<std::size_t>(bitmap.width) * 4U
+                  : bitmap.width;
+  if ((bitmap.rows != 0 && bitmap.buffer == nullptr) ||
+      (bitmap.rows != 0 && pitch < source_row_bytes)) return false;
   if (bitmap.width + 2 > width || bitmap.rows + 2 > height) return false;
   if (pack_x_ + bitmap.width + 1 > width) {
     pack_x_ = 1;
@@ -107,14 +132,35 @@ bool TextAtlas::ensure_glyph(std::uint32_t size, std::uint32_t face_index,
   glyph.u1 = static_cast<float>(pack_x_ + bitmap.width) / width;
   glyph.v1 = static_cast<float>(pack_y_ + bitmap.rows) / height;
   for (unsigned int row = 0; row < bitmap.rows; ++row) {
-    const auto* source = bitmap.buffer + row * bitmap.pitch;
+    const unsigned int source_row = bitmap.pitch < 0
+        ? bitmap.rows - 1U - row : row;
+    const auto* source = bitmap.buffer + source_row * pitch;
     auto* target = pixels_.data() +
                    (static_cast<std::size_t>(pack_y_ + row) * width + pack_x_) * 4;
     for (unsigned int column = 0; column < bitmap.width; ++column) {
       target[column * 4 + 0] = 255;
       target[column * 4 + 1] = 255;
       target[column * 4 + 2] = 255;
-      target[column * 4 + 3] = source[column];
+      std::uint8_t coverage = 0;
+      if (bitmap.pixel_mode == FT_PIXEL_MODE_GRAY) {
+        const auto gray = source[column];
+        coverage = bitmap.num_grays > 1
+            ? static_cast<std::uint8_t>(
+                  static_cast<unsigned int>(gray) * 255U /
+                  (bitmap.num_grays - 1U))
+            : gray;
+      } else if (bitmap.pixel_mode == FT_PIXEL_MODE_MONO) {
+        coverage = (source[column / 8U] & (0x80U >> (column % 8U))) ? 255 : 0;
+      } else if (bitmap.pixel_mode == FT_PIXEL_MODE_GRAY2) {
+        const auto value = (source[column / 4U] >> (6U - 2U * (column % 4U))) & 0x3U;
+        coverage = static_cast<std::uint8_t>(value * 85U);
+      } else if (bitmap.pixel_mode == FT_PIXEL_MODE_GRAY4) {
+        const auto value = (source[column / 2U] >> (column % 2U == 0 ? 4U : 0U)) & 0x0fU;
+        coverage = static_cast<std::uint8_t>(value * 17U);
+      } else if (bitmap.pixel_mode == FT_PIXEL_MODE_BGRA) {
+        coverage = source[column * 4U + 3U];
+      }
+      target[column * 4 + 3] = coverage;
     }
   }
   pack_x_ += bitmap.width + 1;
@@ -128,7 +174,7 @@ bool TextAtlas::ensure_glyph(std::uint32_t size, std::uint32_t face_index,
 bool TextAtlas::layout(const render::Command& command,
                        std::vector<TextQuad>* quads) {
   const std::string_view text = command.text != nullptr ? command.text : "";
-  if (!available() || quads == nullptr || text.empty() ||
+  if (!available() || faces_.empty() || quads == nullptr || text.empty() ||
       command.font_size < 1.0F || command.font_size > 512.0F)
     return false;
   const auto size = static_cast<std::uint32_t>(command.font_size);
@@ -219,6 +265,92 @@ bool TextAtlas::layout(const render::Command& command,
       pen_x += positions[index].x_advance / 64.0F;
     }
     hb_buffer_destroy(buffer);
+  }
+  return true;
+}
+
+bool TextAtlas::layout(const lattice_render_text_layout* layout,
+                      const render::Command& command, float scale,
+                      std::vector<TextQuad>* quads) {
+  if (library_ == nullptr || layout == nullptr || quads == nullptr ||
+      !std::isfinite(scale) || scale <= 0.0F ||
+      !std::isfinite(command.x) || !std::isfinite(command.y))
+    return false;
+  lattice_render_text_font_v1 font{};
+  font.struct_size = sizeof(font);
+  lattice_render_text_metrics_v1 metrics{};
+  metrics.struct_size = sizeof(metrics);
+  if (!lattice_render_text_layout_font_v1(layout, &font) ||
+      !lattice_render_text_layout_metrics_v1(layout, &metrics) ||
+      font.data == nullptr || font.data_size == 0 || font.data_size > LONG_MAX ||
+      !std::isfinite(metrics.font_size) || metrics.font_size <= 0.0F ||
+      metrics.font_size * scale > 4096.0F) return false;
+
+  auto face_it = layout_faces_.find(font.font_id);
+  std::uint32_t face_index = 0;
+  if (face_it == layout_faces_.end()) {
+    auto bytes = std::make_shared<std::vector<std::uint8_t>>(
+        static_cast<const std::uint8_t*>(font.data),
+        static_cast<const std::uint8_t*>(font.data) + font.data_size);
+    FT_Face face = nullptr;
+    if (FT_New_Memory_Face(static_cast<FT_Library>(library_), bytes->data(),
+                           static_cast<FT_Long>(bytes->size()),
+                           static_cast<FT_Long>(font.face_index), &face) != 0)
+      return false;
+    hb_font_t* hb_font = hb_ft_font_create(face, nullptr);
+    if (hb_font == nullptr) {
+      FT_Done_Face(face);
+      return false;
+    }
+    face_index = static_cast<std::uint32_t>(faces_.size());
+    try {
+      layout_font_bytes_.push_back(std::move(bytes));
+      faces_.push_back({face, hb_font});
+      layout_faces_.emplace(font.font_id, face_index);
+    } catch (...) {
+      if (faces_.size() == face_index) {
+        hb_font_destroy(hb_font);
+        FT_Done_Face(face);
+      }
+      return false;
+    }
+  } else {
+    face_index = face_it->second;
+  }
+
+  quads->clear();
+  const auto pixel_size = static_cast<std::uint32_t>(
+      std::max(1.0F, std::round(metrics.font_size * scale)));
+  const auto count = lattice_render_text_layout_glyph_count(layout);
+  quads->reserve(count);
+  for (std::size_t index = 0; index < count; ++index) {
+    lattice_render_text_glyph_v1 glyph{};
+    glyph.struct_size = sizeof(glyph);
+    if (!lattice_render_text_layout_glyph_v1(layout, index, &glyph)) {
+      quads->clear();
+      return false;
+    }
+    Glyph atlas_glyph;
+    if (!ensure_glyph(pixel_size, face_index, glyph.glyph_id, &atlas_glyph)) {
+      quads->clear();
+      return false;
+    }
+    if (atlas_glyph.width == 0 || atlas_glyph.rows == 0) continue;
+    TextQuad quad;
+    quad.x = command.x + glyph.x * scale + atlas_glyph.left;
+    quad.y = command.y + glyph.y * scale - atlas_glyph.top;
+    quad.width = static_cast<float>(atlas_glyph.width);
+    quad.height = static_cast<float>(atlas_glyph.rows);
+    quad.uv = {atlas_glyph.u0, atlas_glyph.v0,
+               atlas_glyph.u1, atlas_glyph.v1};
+    std::copy(std::begin(command.color), std::end(command.color),
+              quad.color.begin());
+    quad.has_clip = command.has_clip != 0;
+    quad.clip_x = command.clip_x;
+    quad.clip_y = command.clip_y;
+    quad.clip_width = command.clip_width;
+    quad.clip_height = command.clip_height;
+    quads->push_back(quad);
   }
   return true;
 }
