@@ -1,7 +1,7 @@
 project(
   'lattice-gfx-vulkan',
   'cpp',
-  version: '0.1.0',
+  version: '0.2.0',
   meson_version: '>= 1.3.0',
   default_options: [
     'warning_level=3',
@@ -11,7 +11,7 @@ project(
 )
 
 vulkan_dep = dependency('vulkan', version: '>= 1.2')
-render_dep = dependency('lattice-render', version: '>= 0.1.0')
+render_dep = dependency('lattice-render', version: '>= 0.2.0')
 freetype_dep = dependency('freetype2', version: '>= 2.10')
 harfbuzz_dep = dependency('harfbuzz', version: '>= 2.6')
 glslc = find_program('glslc')
@@ -51,7 +51,7 @@ pkg.generate(
   description: 'Vulkan rendering backend for LatticeDesktop',
   version: meson.project_version(),
   subdirs: '.',
-  requires: ['lattice-render', 'vulkan'],
+  requires: ['lattice-render >= 0.2.0', 'vulkan'],
 )
 
 text_tests = executable(
