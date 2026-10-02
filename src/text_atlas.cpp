@@ -2,6 +2,7 @@
 
 #include <ft2build.h>
 #include FT_FREETYPE_H
+#include FT_MULTIPLE_MASTERS_H
 #include <hb-ft.h>
 #include <hb.h>
 
@@ -9,6 +10,7 @@
 #include <cmath>
 #include <climits>
 #include <filesystem>
+#include <limits>
 
 namespace lattice::text {
 
@@ -276,11 +278,11 @@ bool TextAtlas::layout(const lattice_render_text_layout* layout,
       !std::isfinite(scale) || scale <= 0.0F ||
       !std::isfinite(command.x) || !std::isfinite(command.y))
     return false;
-  lattice_render_text_font_v1 font{};
+  lattice_render_text_font_v2 font{};
   font.struct_size = sizeof(font);
   lattice_render_text_metrics_v1 metrics{};
   metrics.struct_size = sizeof(metrics);
-  if (!lattice_render_text_layout_font_v1(layout, &font) ||
+  if (!lattice_render_text_layout_font_v2(layout, &font) ||
       !lattice_render_text_layout_metrics_v1(layout, &metrics) ||
       font.data == nullptr || font.data_size == 0 || font.data_size > LONG_MAX ||
       !std::isfinite(metrics.font_size) || metrics.font_size <= 0.0F ||
@@ -297,6 +299,42 @@ bool TextAtlas::layout(const lattice_render_text_layout* layout,
                            static_cast<FT_Long>(bytes->size()),
                            static_cast<FT_Long>(font.face_index), &face) != 0)
       return false;
+    if (font.variation_count != 0) {
+      FT_MM_Var* mm_var = nullptr;
+      if (FT_Get_MM_Var(face, &mm_var) != 0 || mm_var == nullptr) {
+        FT_Done_Face(face);
+        return false;
+      }
+      std::vector<FT_Fixed> coordinates(mm_var->num_axis);
+      for (FT_UInt axis = 0; axis < mm_var->num_axis; ++axis)
+        coordinates[axis] = mm_var->axis[axis].def;
+      bool valid_variations = true;
+      for (std::size_t index = 0; index < font.variation_count; ++index) {
+        const auto& variation = font.variations[index];
+        FT_UInt axis = 0;
+        while (axis < mm_var->num_axis &&
+               mm_var->axis[axis].tag != variation.axis_tag)
+          ++axis;
+        const double fixed = std::round(
+            static_cast<double>(variation.value) * 65536.0);
+        if (axis == mm_var->num_axis ||
+            fixed < static_cast<double>(std::numeric_limits<FT_Fixed>::min()) ||
+            fixed > static_cast<double>(std::numeric_limits<FT_Fixed>::max())) {
+          valid_variations = false;
+          break;
+        }
+        coordinates[axis] = static_cast<FT_Fixed>(fixed);
+      }
+      if (valid_variations &&
+          FT_Set_Var_Design_Coordinates(face, mm_var->num_axis,
+                                        coordinates.data()) != 0)
+        valid_variations = false;
+      FT_Done_MM_Var(static_cast<FT_Library>(library_), mm_var);
+      if (!valid_variations) {
+        FT_Done_Face(face);
+        return false;
+      }
+    }
     hb_font_t* hb_font = hb_ft_font_create(face, nullptr);
     if (hb_font == nullptr) {
       FT_Done_Face(face);
