@@ -2613,7 +2613,7 @@ bool VulkanRenderer::render_output(OutputFrame& output, std::string* error) {
                          VK_SHADER_STAGE_FRAGMENT_BIT, 0,
                          sizeof(output.scene_parameters),
                          output.scene_parameters.data());
-      vkCmdDraw(output.command_buffer, 6, 1, 0, 0);
+      vkCmdDraw(output.command_buffer, 3, 1, 0, 0);
       draw_target_commands(true);
     } else {
       vkCmdBindPipeline(output.command_buffer, VK_PIPELINE_BIND_POINT_GRAPHICS,
