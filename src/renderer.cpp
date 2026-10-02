@@ -2,6 +2,7 @@
 
 #include <algorithm>
 #include <array>
+#include <cmath>
 #include <cstring>
 #include <fstream>
 #include <filesystem>
@@ -22,12 +23,11 @@ struct DamageRegion {
 
 struct VulkanRenderer::OutputFrame {
   std::uint64_t global_name = 0;
-  void* plugin_handle = nullptr;
-  std::string output_name;
-  std::string plugin_id;
+  void* user_tag = nullptr;
+  std::string target_name;
   std::uint32_t target_width = 0;
   std::uint32_t target_height = 0;
-  bool plugin_surface = false;
+  bool transparent_target = false;
   VkSurfaceKHR surface = VK_NULL_HANDLE;
   VkSwapchainKHR swapchain = VK_NULL_HANDLE;
   VkFormat format = VK_FORMAT_UNDEFINED;
@@ -132,13 +132,13 @@ VkCompositeAlphaFlagBitsKHR choose_composite_alpha(
 bool read_shader(const char* name, std::vector<std::uint32_t>* code,
                 std::string* error) {
   std::vector<std::filesystem::path> candidates;
+  candidates.emplace_back(std::filesystem::path(LATTICE_GFX_VULKAN_SHADER_DIR) /
+                          name);
   std::error_code filesystem_error;
   const auto executable = std::filesystem::read_symlink(
       "/proc/self/exe", filesystem_error);
   if (!filesystem_error) candidates.push_back(executable.parent_path() / "shaders" / name);
   candidates.push_back(std::filesystem::current_path() / "shaders" / name);
-  candidates.emplace_back(std::filesystem::path(LATTICE_GFX_VULKAN_SHADER_DIR) /
-                          name);
   for (const auto& path : candidates) {
     std::ifstream file(path, std::ios::binary | std::ios::ate);
     if (!file) continue;
@@ -201,56 +201,12 @@ void mark_full_damage(Output& output) {
 }
 
 template <typename Output>
-void union_damage(Output& output, float left, float top, float right,
-                  float bottom) {
-  if (right <= left || bottom <= top) return;
-  if (!output.damage.valid) {
-    output.damage = {true, left, top, right, bottom};
-  } else {
-    output.damage.left = std::min(output.damage.left, left);
-    output.damage.top = std::min(output.damage.top, top);
-    output.damage.right = std::max(output.damage.right, right);
-    output.damage.bottom = std::max(output.damage.bottom, bottom);
-  }
-  output.dirty = true;
-}
-
-template <typename Output>
 bool command_targets_output(const lattice_render_command_v1& command,
                             const Output& output) {
   if (command.user_tag != nullptr)
-    return output.plugin_handle == command.user_tag;
-  if (output.plugin_handle != nullptr) return false;
+    return output.user_tag == command.user_tag;
+  if (output.user_tag != nullptr) return false;
   return command.target_id == 0 || command.target_id == output.global_name;
-}
-
-template <typename Output>
-void mark_command_damage(const lattice_render_command_v1& command, Output& output) {
-  if (!command_targets_output(command, output)) return;
-  if (command.type == LATTICE_RENDER_COMMAND_CLEAR_COLOR) {
-    mark_full_damage(output);
-    return;
-  }
-  if (command.type == LATTICE_RENDER_COMMAND_TEXT) {
-    if (command.has_clip)
-      union_damage(output, command.clip_x, command.clip_y,
-                   command.clip_x + command.clip_width,
-                   command.clip_y + command.clip_height);
-    else
-      mark_full_damage(output);
-    return;
-  }
-  float left = command.x;
-  float top = command.y;
-  float right = command.x + command.width;
-  float bottom = command.y + command.height;
-  if (command.has_clip) {
-    left = std::max(left, command.clip_x);
-    top = std::max(top, command.clip_y);
-    right = std::min(right, command.clip_x + command.clip_width);
-    bottom = std::min(bottom, command.clip_y + command.clip_height);
-  }
-  union_damage(output, left, top, right, bottom);
 }
 
 }  // namespace
@@ -274,7 +230,7 @@ VulkanRenderer::VulkanRenderer(
               settings.clear_color.begin());
     settings.audio_reactive = source.audio_reactive != 0;
     settings.audio_gain = source.audio_gain;
-    output_settings_.emplace(source.output_name, settings);
+    output_settings_.emplace(source.target_name, settings);
   }
   for (size_t index = 0; index < options.image_count; ++index) {
     const auto& source = options.images[index];
@@ -286,84 +242,106 @@ VulkanRenderer::VulkanRenderer(
   }
   for (size_t index = 0; index < options.font_count; ++index)
     font_paths_.emplace_back(options.font_paths[index]);
-  for (size_t index = 0; index < options.plugin_count; ++index)
-    plugin_ids_.emplace(options.plugin_ids[index]);
-  plugin_command_snapshot_ = lattice_render_command_list_create();
+  scene_command_snapshot_ = lattice_render_command_list_create();
 }
 
 VulkanRenderer::~VulkanRenderer() {
   shutdown();
-  lattice_render_command_list_destroy(plugin_command_snapshot_);
+  lattice_render_command_list_destroy(scene_command_snapshot_);
 }
 
-void VulkanRenderer::update_audio_level(double level) {
-  if (audio_level_ == level) return;
+bool VulkanRenderer::update_audio_level(double level, std::string* error) {
+  if (!ready_ || !std::isfinite(level) || level < 0.0) {
+    if (error != nullptr) *error = "audio level requires a ready renderer and a finite nonnegative value";
+    return false;
+  }
+  if (audio_level_ == level) return true;
   audio_level_ = level;
   for (auto& output : outputs_) mark_full_damage(*output);
+  return true;
 }
 
-void VulkanRenderer::update_plugin_commands(
-    const lattice_render_command_list* commands) {
-  if (plugin_command_snapshot_ == nullptr || commands == nullptr) return;
-  if (render_commands_equal(plugin_command_snapshot_, commands)) return;
-  const size_t old_count = lattice_render_command_list_count(plugin_command_snapshot_);
-  for (size_t index = 0; index < old_count; ++index) {
-    lattice_render_command_v1 command{};
-    command.struct_size = sizeof(command);
-    if (!lattice_render_command_list_get(plugin_command_snapshot_, index,
-                                         &command))
-      continue;
-    for (auto& output : outputs_) mark_command_damage(command, *output);
+bool VulkanRenderer::update_commands(
+    const lattice_render_command_list* commands, std::string* error) {
+  if (!ready_ || scene_command_snapshot_ == nullptr || commands == nullptr) {
+    if (error != nullptr) *error = "commands require a ready renderer and a non-null list";
+    return false;
   }
-  plugin_commands_.clear();
-  lattice_render_command_list_clear(plugin_command_snapshot_);
-  const size_t new_count = lattice_render_command_list_count(commands);
-  for (size_t index = 0; index < new_count; ++index) {
-    lattice_render_command_v1 command{};
-    command.struct_size = sizeof(command);
-    if (!lattice_render_command_list_get(commands, index, &command)) continue;
-    for (auto& output : outputs_) mark_command_damage(command, *output);
-    lattice_render_command_list_emit(plugin_command_snapshot_, &command);
+  if (render_commands_equal(scene_command_snapshot_, commands)) return true;
+
+  lattice_render_command_list* replacement =
+      lattice_render_command_list_create();
+  if (replacement == nullptr) {
+    if (error != nullptr) *error = "unable to allocate command snapshot";
+    return false;
   }
-  plugin_clear_color_valid_ = false;
-  plugin_output_colors_.clear();
-  plugin_surface_colors_.clear();
+  std::vector<PreparedCommand> prepared_commands;
+  std::map<std::uint64_t, std::array<float, 4>> output_colors;
+  std::map<void*, std::array<float, 4>> surface_colors;
+  bool clear_color_valid = false;
+  std::array<float, 4> clear_color{0.0F, 0.0F, 0.0F, 1.0F};
   const size_t snapshot_count =
-      lattice_render_command_list_count(plugin_command_snapshot_);
+      lattice_render_command_list_count(commands);
   for (size_t index = 0; index < snapshot_count; ++index) {
     lattice_render_command_v1 command{};
     command.struct_size = sizeof(command);
-    if (!lattice_render_command_list_get(plugin_command_snapshot_, index,
-                                         &command))
+    if (!lattice_render_command_list_get(commands, index, &command) ||
+        !lattice_render_command_list_emit(replacement, &command)) {
+      lattice_render_command_list_destroy(replacement);
+      if (error != nullptr) *error = "unable to copy render commands";
+      return false;
+    }
+  }
+  const size_t copied_count =
+      lattice_render_command_list_count(replacement);
+  for (size_t index = 0; index < copied_count; ++index) {
+    lattice_render_command_v1 command{};
+    command.struct_size = sizeof(command);
+    if (!lattice_render_command_list_get(replacement, index, &command))
       continue;
-    PreparedPluginCommand prepared;
+    PreparedCommand prepared;
     prepared.command = command;
     if (command.type == LATTICE_RENDER_COMMAND_TEXT) {
-      if (!text_atlas_.layout(command, &prepared.text_quads)) continue;
+      if (!text_atlas_.layout(command, &prepared.text_quads)) {
+        lattice_render_command_list_destroy(replacement);
+        if (error != nullptr) *error = "unable to prepare text command; glyph atlas capacity may be exhausted";
+        return false;
+      }
     }
     std::array<float, 4> color{};
     std::copy(std::begin(command.color), std::end(command.color), color.begin());
     if (command.type == LATTICE_RENDER_COMMAND_CLEAR_COLOR) {
       if (command.user_tag != nullptr) {
-        plugin_surface_colors_[command.user_tag] = color;
+        surface_colors[command.user_tag] = color;
       } else if (command.target_id == 0) {
-        plugin_clear_color_ = color;
-        plugin_clear_color_valid_ = true;
+        clear_color = color;
+        clear_color_valid = true;
       } else {
-        plugin_output_colors_[command.target_id] = color;
+        output_colors[command.target_id] = color;
       }
-      plugin_commands_.push_back(std::move(prepared));
+      prepared_commands.push_back(std::move(prepared));
       continue;
     }
     if (command.type != LATTICE_RENDER_COMMAND_RECTANGLE &&
         command.type != LATTICE_RENDER_COMMAND_TEXT &&
         command.type != LATTICE_RENDER_COMMAND_SPECTRUM_BARS)
       continue;
-    plugin_commands_.push_back(std::move(prepared));
+    prepared_commands.push_back(std::move(prepared));
   }
+
+  lattice_render_command_list_destroy(scene_command_snapshot_);
+  scene_command_snapshot_ = replacement;
+  scene_commands_.swap(prepared_commands);
+  target_clear_colors_.swap(output_colors);
+  tagged_target_clear_colors_.swap(surface_colors);
+  scene_clear_color_valid_ = clear_color_valid;
+  scene_clear_color_ = clear_color;
+  for (auto& output : outputs_) mark_full_damage(*output);
+  return true;
 }
 
 void VulkanRenderer::shutdown() {
+  ready_ = false;
   context_.wait_idle();
   for (auto& output : outputs_) destroy_output_frame(*output);
   outputs_.clear();
@@ -386,6 +364,12 @@ void VulkanRenderer::shutdown() {
   text_atlas_image_ = VK_NULL_HANDLE;
   text_atlas_memory_ = VK_NULL_HANDLE;
   uploaded_text_atlas_generation_ = 0;
+  scene_commands_.clear();
+  scene_clear_color_valid_ = false;
+  target_clear_colors_.clear();
+  tagged_target_clear_colors_.clear();
+  if (scene_command_snapshot_ != nullptr)
+    lattice_render_command_list_clear(scene_command_snapshot_);
   context_.shutdown();
 }
 
@@ -396,13 +380,19 @@ void VulkanRenderer::fail(std::string* error, const char* operation,
 }
 
 bool VulkanRenderer::initialize(std::string* error) {
+  if (ready_ || context_.instance() != VK_NULL_HANDLE) {
+    if (error != nullptr) *error = "renderer is already initialized";
+    return false;
+  }
   needs_recreate_ = false;
   std::vector<const char*> extensions;
   extensions.reserve(instance_extension_storage_.size());
   for (const auto& extension : instance_extension_storage_)
     extensions.push_back(extension.c_str());
-  if (!context_.create_instance(extensions, error) || !create_surfaces(error))
+  if (!context_.create_instance(extensions, error) || !create_surfaces(error)) {
+    shutdown();
     return false;
+  }
   std::vector<VkSurfaceKHR> presentation_surfaces;
   presentation_surfaces.reserve(outputs_.size());
   for (const auto& output : outputs_)
@@ -411,13 +401,15 @@ bool VulkanRenderer::initialize(std::string* error) {
       !context_.create_device(error) || !context_.create_command_pool(error) ||
       !create_text_atlas(error) ||
       !create_output_frames(error)) {
+    shutdown();
     return false;
   }
+  ready_ = true;
   return true;
 }
 
 bool VulkanRenderer::reconcile(std::string* error) {
-  if (context_.device() == VK_NULL_HANDLE) {
+  if (!ready_ || context_.device() == VK_NULL_HANDLE) {
     if (error != nullptr) *error = "cannot reconcile an uninitialized renderer";
     return false;
   }
@@ -426,12 +418,13 @@ bool VulkanRenderer::reconcile(std::string* error) {
     return false;
   }
 
-  const auto current_targets = targets();
+  std::vector<RenderTarget> current_targets;
+  if (!targets(&current_targets, error)) return false;
   for (auto it = outputs_.begin(); it != outputs_.end();) {
     const auto target = std::find_if(
         current_targets.begin(), current_targets.end(), [&](const auto& value) {
           return value.target_id == (*it)->global_name &&
-                 value.user_tag == (*it)->plugin_handle &&
+                 value.user_tag == (*it)->user_tag &&
                  (value.flags & LATTICE_GFX_VULKAN_TARGET_CLOSED) == 0 &&
                  (value.flags & LATTICE_GFX_VULKAN_TARGET_CONFIGURED) != 0 &&
                  value.generation == (*it)->surface_generation;
@@ -450,14 +443,11 @@ bool VulkanRenderer::reconcile(std::string* error) {
                          LATTICE_GFX_VULKAN_TARGET_CONFIGURED)) !=
         LATTICE_GFX_VULKAN_TARGET_CONFIGURED)
       continue;
-    if ((target.flags & LATTICE_GFX_VULKAN_TARGET_PLUGIN) != 0 &&
-        !plugin_ids_.contains(target.plugin_id))
-      continue;
     const auto existing = std::find_if(
         outputs_.begin(), outputs_.end(),
         [&target](const auto& output) {
           return output->global_name == target.target_id &&
-                 output->plugin_handle == target.user_tag;
+                 output->user_tag == target.user_tag;
         });
     if (existing != outputs_.end()) continue;
     if (!create_surface(target, error)) return false;
@@ -476,8 +466,7 @@ bool VulkanRenderer::get_target(std::size_t index, RenderTarget* target) const {
     return false;
   target->target_id = source.target_id;
   target->user_tag = source.user_tag;
-  target->output_name = source.output_name != nullptr ? source.output_name : "";
-  target->plugin_id = source.plugin_id != nullptr ? source.plugin_id : "";
+  target->target_name = source.target_name != nullptr ? source.target_name : "";
   target->width = source.width;
   target->height = source.height;
   target->generation = source.generation;
@@ -485,26 +474,37 @@ bool VulkanRenderer::get_target(std::size_t index, RenderTarget* target) const {
   return true;
 }
 
-std::vector<RenderTarget> VulkanRenderer::targets() const {
-  std::vector<RenderTarget> result;
-  if (surface_provider_.target_count == nullptr) return result;
-  const auto count = surface_provider_.target_count(surface_provider_.user_data);
-  result.reserve(count);
+bool VulkanRenderer::targets(std::vector<RenderTarget>* result,
+                             std::string* error) const {
+  if (result == nullptr || surface_provider_.target_count == nullptr) {
+    if (error != nullptr) *error = "target provider is unavailable";
+    return false;
+  }
+  std::size_t count = 0;
+  if (!surface_provider_.target_count(surface_provider_.user_data, &count)) {
+    if (error != nullptr) *error = "target provider failed to report target count";
+    return false;
+  }
+  result->clear();
+  result->reserve(count);
   for (std::size_t index = 0; index < count; ++index) {
     RenderTarget target;
-    if (get_target(index, &target)) result.push_back(std::move(target));
+    if (!get_target(index, &target)) {
+      if (error != nullptr) *error = "target provider failed to enumerate its target snapshot";
+      return false;
+    }
+    result->push_back(std::move(target));
   }
-  return result;
+  return true;
 }
 
 bool VulkanRenderer::create_surfaces(std::string* error) {
-  for (const auto& target : targets()) {
+  std::vector<RenderTarget> current_targets;
+  if (!targets(&current_targets, error)) return false;
+  for (const auto& target : current_targets) {
     if ((target.flags & (LATTICE_GFX_VULKAN_TARGET_CLOSED |
                          LATTICE_GFX_VULKAN_TARGET_CONFIGURED)) !=
         LATTICE_GFX_VULKAN_TARGET_CONFIGURED)
-      continue;
-    if ((target.flags & LATTICE_GFX_VULKAN_TARGET_PLUGIN) != 0 &&
-        !plugin_ids_.contains(target.plugin_id))
       continue;
     if (!create_surface(target, error)) return false;
   }
@@ -521,8 +521,7 @@ bool VulkanRenderer::create_surface(const RenderTarget& target,
   target_view.struct_size = sizeof(target_view);
   target_view.target_id = target.target_id;
   target_view.user_tag = target.user_tag;
-  target_view.output_name = target.output_name.c_str();
-  target_view.plugin_id = target.plugin_id.c_str();
+  target_view.target_name = target.target_name.c_str();
   target_view.width = target.width;
   target_view.height = target.height;
   target_view.generation = target.generation;
@@ -537,14 +536,13 @@ bool VulkanRenderer::create_surface(const RenderTarget& target,
   }
   auto frame = std::make_unique<OutputFrame>();
   frame->global_name = target.target_id;
-  frame->plugin_handle = target.user_tag;
-  frame->output_name = target.output_name;
-  frame->plugin_id = target.plugin_id;
+  frame->user_tag = target.user_tag;
+  frame->target_name = target.target_name;
   frame->target_width = target.width;
   frame->target_height = target.height;
   frame->surface_generation = target.generation;
-  frame->plugin_surface =
-      (target.flags & LATTICE_GFX_VULKAN_TARGET_PLUGIN) != 0;
+  frame->transparent_target =
+      (target.flags & LATTICE_GFX_VULKAN_TARGET_TRANSPARENT) != 0;
   frame->surface = surface;
   outputs_.push_back(std::move(frame));
   return true;
@@ -722,12 +720,13 @@ bool VulkanRenderer::upload_text_atlas(std::string* error) {
 }
 
 bool VulkanRenderer::create_output_frames(std::string* error) {
-  const auto current_targets = targets();
+  std::vector<RenderTarget> current_targets;
+  if (!targets(&current_targets, error)) return false;
   for (auto& output : outputs_) {
     const auto target = std::find_if(
         current_targets.begin(), current_targets.end(), [&](const auto& value) {
           return value.target_id == output->global_name &&
-                 value.user_tag == output->plugin_handle;
+                 value.user_tag == output->user_tag;
         });
     if (target == current_targets.end() ||
         !create_output_frame(*target, output->surface, error))
@@ -743,17 +742,17 @@ bool VulkanRenderer::create_output_frame(const RenderTarget& target,
   for (auto& candidate : outputs_)
     if (candidate->surface == surface &&
         candidate->global_name == target.target_id &&
-        candidate->plugin_handle == target.user_tag)
+        candidate->user_tag == target.user_tag)
       output = candidate.get();
   if (output == nullptr) return false;
-  const auto settings_it = output_settings_.find(target.output_name);
+  const auto settings_it = output_settings_.find(target.target_name);
   const RendererSettings& settings = settings_it == output_settings_.end()
                                         ? default_settings_
                                         : settings_it->second;
   output->clear_color = settings.clear_color;
   output->audio_reactive = settings.audio_reactive;
   output->audio_gain = settings.audio_gain;
-  if (!output->plugin_surface) {
+  if (!output->transparent_target) {
     const auto image = images_.find(target.target_id);
     output->image = image == images_.end() ? nullptr : &image->second;
   }
@@ -823,7 +822,7 @@ bool VulkanRenderer::create_output_frame(const RenderTarget& target,
   swapchain_info.imageSharingMode = VK_SHARING_MODE_EXCLUSIVE;
   swapchain_info.preTransform = capabilities.currentTransform;
   swapchain_info.compositeAlpha = choose_composite_alpha(
-      capabilities.supportedCompositeAlpha, output->plugin_surface);
+      capabilities.supportedCompositeAlpha, output->transparent_target);
   swapchain_info.presentMode = VK_PRESENT_MODE_FIFO_KHR;
   swapchain_info.clipped = VK_TRUE;
   result = vkCreateSwapchainKHR(context_.device(), &swapchain_info, nullptr,
@@ -881,7 +880,8 @@ bool VulkanRenderer::create_output_frame(const RenderTarget& target,
   }
   if (output->image) {
     if (!create_staging_buffer(*output, error) ||
-        !create_image_resources(*output, error))
+        !create_image_resources(*output, error) ||
+        !create_solid_resources(*output, error))
       return false;
   } else if (!create_solid_resources(*output, error)) {
     return false;
@@ -959,7 +959,7 @@ bool VulkanRenderer::create_solid_resources(OutputFrame& output,
   VkAttachmentDescription attachment{};
   attachment.format = output.format;
   attachment.samples = VK_SAMPLE_COUNT_1_BIT;
-  attachment.loadOp = output.plugin_surface ? VK_ATTACHMENT_LOAD_OP_CLEAR
+  attachment.loadOp = output.transparent_target ? VK_ATTACHMENT_LOAD_OP_CLEAR
                                              : VK_ATTACHMENT_LOAD_OP_LOAD;
   attachment.storeOp = VK_ATTACHMENT_STORE_OP_STORE;
   attachment.initialLayout = VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL;
@@ -1274,7 +1274,7 @@ bool VulkanRenderer::create_image_resources(OutputFrame& output,
       context_.physical_device(), image_requirements.memoryTypeBits,
       VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT);
   if (memory_type == std::numeric_limits<std::uint32_t>::max()) {
-    if (error != nullptr) *error = "no device-local Vulkan memory for wallpaper";
+    if (error != nullptr) *error = "no device-local Vulkan memory for image";
     return false;
   }
   VkMemoryAllocateInfo allocation{VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO};
@@ -1377,8 +1377,8 @@ bool VulkanRenderer::create_image_resources(OutputFrame& output,
 
   std::vector<std::uint32_t> vertex_code;
   std::vector<std::uint32_t> fragment_code;
-  if (!read_shader("wallpaper.vert.spv", &vertex_code, error) ||
-      !read_shader("wallpaper.frag.spv", &fragment_code, error))
+  if (!read_shader("image.vert.spv", &vertex_code, error) ||
+      !read_shader("image.frag.spv", &fragment_code, error))
     return false;
   VkShaderModuleCreateInfo vertex_module_info{VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO};
   vertex_module_info.codeSize = vertex_code.size() * sizeof(std::uint32_t);
@@ -1635,7 +1635,7 @@ bool VulkanRenderer::render_output(OutputFrame& output, std::string* error) {
     render_pass_begin.framebuffer = output.framebuffers[image_index];
     VkClearValue render_clear{};
     render_clear.color = {{0.0F, 0.0F, 0.0F, 0.0F}};
-    if (output.plugin_surface) {
+    if (output.transparent_target) {
       render_pass_begin.clearValueCount = 1;
       render_pass_begin.pClearValues = &render_clear;
     }
@@ -1706,6 +1706,8 @@ bool VulkanRenderer::render_output(OutputFrame& output, std::string* error) {
       vkCmdSetScissor(output.command_buffer, 0, 1, &scissor);
     };
     const auto draw_rectangle = [&](const render::Command& command) {
+      vkCmdBindPipeline(output.command_buffer, VK_PIPELINE_BIND_POINT_GRAPHICS,
+                        output.solid_pipeline);
       if (set_draw_scissor(command.has_clip, command.clip_x, command.clip_y,
                            command.clip_width, command.clip_height))
         return;
@@ -1765,7 +1767,7 @@ bool VulkanRenderer::render_output(OutputFrame& output, std::string* error) {
       }
     };
     const auto draw_target_commands = [&](bool draw_rectangles) {
-      for (const auto& prepared : plugin_commands_) {
+      for (const auto& prepared : scene_commands_) {
         const auto& command = prepared.command;
         if (!command_targets_output(command, output) ||
             command.type == LATTICE_RENDER_COMMAND_CLEAR_COLOR)
@@ -1795,19 +1797,19 @@ bool VulkanRenderer::render_output(OutputFrame& output, std::string* error) {
                          sizeof(output.scene_parameters),
                          output.scene_parameters.data());
       vkCmdDraw(output.command_buffer, 6, 1, 0, 0);
-      draw_target_commands(false);
+      draw_target_commands(true);
     } else {
       vkCmdBindPipeline(output.command_buffer, VK_PIPELINE_BIND_POINT_GRAPHICS,
                         output.solid_pipeline);
-      if (!output.plugin_surface) {
-        const auto surface_color = plugin_surface_colors_.find(output.plugin_handle);
-        const auto output_color = plugin_output_colors_.find(output.global_name);
-        const auto& base_color = surface_color != plugin_surface_colors_.end()
+      if (!output.transparent_target) {
+        const auto surface_color = tagged_target_clear_colors_.find(output.user_tag);
+        const auto output_color = target_clear_colors_.find(output.global_name);
+        const auto& base_color = surface_color != tagged_target_clear_colors_.end()
                                      ? surface_color->second
-                                     : output_color != plugin_output_colors_.end()
+                                     : output_color != target_clear_colors_.end()
                                            ? output_color->second
-                                           : plugin_clear_color_valid_ ? plugin_clear_color_
-                                                                        : output.clear_color;
+                                           : scene_clear_color_valid_ ? scene_clear_color_
+                                                                  : output.clear_color;
         const float base_rect[12] = {
             -1.0F, -1.0F, 2.0F, 2.0F, base_color[0], base_color[1],
             base_color[2], base_color[3], 0.0F, 0.0F, 0.0F, 0.0F};
@@ -1883,14 +1885,14 @@ bool VulkanRenderer::render_output(OutputFrame& output, std::string* error) {
                              ? std::clamp(audio_level_ * output.audio_gain, 0.0, 1.0)
                              : 0.0;
     const float brightness = static_cast<float>(1.0 + level);
-    const auto surface_color = plugin_surface_colors_.find(output.plugin_handle);
-    const auto output_color = plugin_output_colors_.find(output.global_name);
-    const auto& base_color = surface_color != plugin_surface_colors_.end()
+    const auto surface_color = tagged_target_clear_colors_.find(output.user_tag);
+    const auto output_color = target_clear_colors_.find(output.global_name);
+    const auto& base_color = surface_color != tagged_target_clear_colors_.end()
                                  ? surface_color->second
-                                 : output_color != plugin_output_colors_.end()
+                                 : output_color != target_clear_colors_.end()
                                        ? output_color->second
-                                       : plugin_clear_color_valid_ ? plugin_clear_color_
-                                                                    : output.clear_color;
+                                       : scene_clear_color_valid_ ? scene_clear_color_
+                                                              : output.clear_color;
     const VkClearColorValue color = {{
         std::min(base_color[0] * brightness, 1.0F),
         std::min(base_color[1] * brightness, 1.0F),
@@ -1947,6 +1949,10 @@ bool VulkanRenderer::render_output(OutputFrame& output, std::string* error) {
 }
 
 bool VulkanRenderer::render_frame(std::string* error) {
+  if (!ready_ || context_.device() == VK_NULL_HANDLE) {
+    if (error != nullptr) *error = "cannot render with an uninitialized renderer";
+    return false;
+  }
   if (!upload_text_atlas(error)) return false;
   for (auto& output : outputs_) {
     if (!output->dirty) continue;

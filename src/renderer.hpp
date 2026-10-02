@@ -34,8 +34,7 @@ struct RendererSettings {
 struct RenderTarget {
   std::uint64_t target_id = 0;
   void* user_tag = nullptr;
-  std::string output_name;
-  std::string plugin_id;
+  std::string target_name;
   std::uint32_t width = 0;
   std::uint32_t height = 0;
   std::uint64_t generation = 0;
@@ -52,8 +51,9 @@ class VulkanRenderer final {
   ~VulkanRenderer();
 
   bool initialize(std::string* error);
-  void update_audio_level(double level);
-  void update_plugin_commands(const lattice_render_command_list* commands);
+  bool update_audio_level(double level, std::string* error);
+  bool update_commands(const lattice_render_command_list* commands,
+                       std::string* error);
   bool reconcile(std::string* error);
   bool needs_recreate() const { return needs_recreate_; }
   void shutdown();
@@ -62,7 +62,7 @@ class VulkanRenderer final {
  private:
   struct OutputFrame;
   bool get_target(std::size_t index, RenderTarget* target) const;
-  std::vector<RenderTarget> targets() const;
+  bool targets(std::vector<RenderTarget>* result, std::string* error) const;
   bool create_surfaces(std::string* error);
   bool create_surface(const RenderTarget& target, std::string* error);
   bool create_output_frames(std::string* error);
@@ -84,20 +84,20 @@ class VulkanRenderer final {
   std::map<std::uint64_t, RendererImage> images_;
   std::vector<std::string> font_paths_;
   std::vector<std::string> instance_extension_storage_;
-  std::set<std::string> plugin_ids_;
   bool needs_recreate_ = false;
+  bool ready_ = false;
   VulkanContext context_;
   double audio_level_ = 0.0;
-  bool plugin_clear_color_valid_ = false;
-  std::array<float, 4> plugin_clear_color_{0.0F, 0.0F, 0.0F, 1.0F};
-  std::map<std::uint64_t, std::array<float, 4>> plugin_output_colors_;
-  std::map<void*, std::array<float, 4>> plugin_surface_colors_;
-  struct PreparedPluginCommand {
+  bool scene_clear_color_valid_ = false;
+  std::array<float, 4> scene_clear_color_{0.0F, 0.0F, 0.0F, 1.0F};
+  std::map<std::uint64_t, std::array<float, 4>> target_clear_colors_;
+  std::map<void*, std::array<float, 4>> tagged_target_clear_colors_;
+  struct PreparedCommand {
     lattice_render_command_v1 command{};
     std::vector<text::TextQuad> text_quads;
   };
-  std::vector<PreparedPluginCommand> plugin_commands_;
-  lattice_render_command_list* plugin_command_snapshot_ = nullptr;
+  std::vector<PreparedCommand> scene_commands_;
+  lattice_render_command_list* scene_command_snapshot_ = nullptr;
   text::TextAtlas text_atlas_;
   VkImage text_atlas_image_ = VK_NULL_HANDLE;
   VkDeviceMemory text_atlas_memory_ = VK_NULL_HANDLE;

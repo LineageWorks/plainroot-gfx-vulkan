@@ -48,7 +48,6 @@ bool valid_options(const lattice_gfx_vulkan_options_v1 *options,
   if ((options->settings_count != 0 && options->settings == nullptr) ||
       (options->image_count != 0 && options->images == nullptr) ||
       (options->font_count != 0 && options->font_paths == nullptr) ||
-      (options->plugin_count != 0 && options->plugin_ids == nullptr) ||
       options->instance_extension_count == 0 ||
       options->instance_extensions == nullptr) {
     *error = "renderer option arrays are incomplete";
@@ -56,8 +55,8 @@ bool valid_options(const lattice_gfx_vulkan_options_v1 *options,
   }
   for (size_t index = 0; index < options->settings_count; ++index) {
     const auto& settings = options->settings[index];
-    if (!valid_settings(settings) || settings.output_name == nullptr) {
-      *error = "per-output rendering settings are invalid";
+    if (!valid_settings(settings) || settings.target_name == nullptr) {
+      *error = "per-target rendering settings are invalid";
       return false;
     }
   }
@@ -74,12 +73,6 @@ bool valid_options(const lattice_gfx_vulkan_options_v1 *options,
   for (size_t index = 0; index < options->font_count; ++index) {
     if (options->font_paths[index] == nullptr) {
       *error = "font path is null";
-      return false;
-    }
-  }
-  for (size_t index = 0; index < options->plugin_count; ++index) {
-    if (options->plugin_ids[index] == nullptr) {
-      *error = "plugin ID is null";
       return false;
     }
   }
@@ -109,11 +102,11 @@ lattice_gfx_vulkan_renderer *lattice_gfx_vulkan_renderer_create(
     const lattice_gfx_vulkan_surface_provider_v1 *surface_provider,
     char *error_buffer, size_t error_buffer_size) {
   std::string error;
-  if (!valid_options(options, surface_provider, &error)) {
-    write_error(error_buffer, error_buffer_size, error);
-    return nullptr;
-  }
   try {
+    if (!valid_options(options, surface_provider, &error)) {
+      write_error(error_buffer, error_buffer_size, error);
+      return nullptr;
+    }
     std::vector<std::string> extensions;
     extensions.reserve(options->instance_extension_count);
     for (size_t index = 0; index < options->instance_extension_count; ++index)
@@ -140,22 +133,50 @@ int lattice_gfx_vulkan_renderer_initialize(lattice_gfx_vulkan_renderer *renderer
                                             size_t error_buffer_size) {
   if (renderer == nullptr || renderer->implementation == nullptr) return 0;
   std::string error;
-  const bool result = renderer->implementation->initialize(&error);
+  bool result = false;
+  try {
+    result = renderer->implementation->initialize(&error);
+  } catch (const std::exception& exception) {
+    error = exception.what();
+  } catch (...) {
+    error = "unexpected exception while initializing renderer";
+  }
   if (!result) write_error(error_buffer, error_buffer_size, error);
   return result ? 1 : 0;
 }
 
-void lattice_gfx_vulkan_renderer_set_audio_level(
-    lattice_gfx_vulkan_renderer *renderer, double level) {
-  if (renderer != nullptr && renderer->implementation != nullptr)
-    renderer->implementation->update_audio_level(level);
+int lattice_gfx_vulkan_renderer_set_audio_level(
+    lattice_gfx_vulkan_renderer *renderer, double level, char *error_buffer,
+    size_t error_buffer_size) {
+  if (renderer == nullptr || renderer->implementation == nullptr) return 0;
+  std::string error;
+  try {
+    if (renderer->implementation->update_audio_level(level, &error)) return 1;
+  } catch (const std::exception& exception) {
+    error = exception.what();
+  } catch (...) {
+    error = "unexpected exception while updating audio level";
+  }
+  write_error(error_buffer, error_buffer_size, error);
+  return 0;
 }
 
-void lattice_gfx_vulkan_renderer_set_commands(
+int lattice_gfx_vulkan_renderer_set_commands(
     lattice_gfx_vulkan_renderer *renderer,
-    const lattice_render_command_list *commands) {
-  if (renderer != nullptr && renderer->implementation != nullptr)
-    renderer->implementation->update_plugin_commands(commands);
+    const lattice_render_command_list *commands, char *error_buffer,
+    size_t error_buffer_size) {
+  if (renderer == nullptr || renderer->implementation == nullptr) return 0;
+  std::string error;
+  try {
+    if (renderer->implementation->update_commands(commands, &error))
+      return 1;
+  } catch (const std::exception& exception) {
+    error = exception.what();
+  } catch (...) {
+    error = "unexpected exception while copying render commands";
+  }
+  write_error(error_buffer, error_buffer_size, error);
+  return 0;
 }
 
 int lattice_gfx_vulkan_renderer_reconcile(lattice_gfx_vulkan_renderer *renderer,
@@ -163,7 +184,14 @@ int lattice_gfx_vulkan_renderer_reconcile(lattice_gfx_vulkan_renderer *renderer,
                                           size_t error_buffer_size) {
   if (renderer == nullptr || renderer->implementation == nullptr) return 0;
   std::string error;
-  const bool result = renderer->implementation->reconcile(&error);
+  bool result = false;
+  try {
+    result = renderer->implementation->reconcile(&error);
+  } catch (const std::exception& exception) {
+    error = exception.what();
+  } catch (...) {
+    error = "unexpected exception while reconciling renderer targets";
+  }
   if (!result) write_error(error_buffer, error_buffer_size, error);
   return result ? 1 : 0;
 }
@@ -181,7 +209,14 @@ int lattice_gfx_vulkan_renderer_render_frame(
     size_t error_buffer_size) {
   if (renderer == nullptr || renderer->implementation == nullptr) return 0;
   std::string error;
-  const bool result = renderer->implementation->render_frame(&error);
+  bool result = false;
+  try {
+    result = renderer->implementation->render_frame(&error);
+  } catch (const std::exception& exception) {
+    error = exception.what();
+  } catch (...) {
+    error = "unexpected exception while rendering frame";
+  }
   if (!result) write_error(error_buffer, error_buffer_size, error);
   return result ? 1 : 0;
 }

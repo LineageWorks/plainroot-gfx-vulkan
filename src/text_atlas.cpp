@@ -193,7 +193,11 @@ bool TextAtlas::layout(const render::Command& command,
     const auto glyph_count = hb_buffer_get_length(buffer);
     for (unsigned int index = 0; index < glyph_count; ++index) {
       Glyph glyph;
-      if (!ensure_glyph(size, run.face_index, infos[index].codepoint, &glyph)) continue;
+      if (!ensure_glyph(size, run.face_index, infos[index].codepoint, &glyph)) {
+        hb_buffer_destroy(buffer);
+        quads->clear();
+        return false;
+      }
       if (glyph.width != 0 && glyph.rows != 0) {
         TextQuad quad;
         quad.x = pen_x + glyph.left + positions[index].x_offset / 64.0F;

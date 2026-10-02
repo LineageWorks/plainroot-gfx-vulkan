@@ -28,7 +28,7 @@ extern "C" {
 typedef struct lattice_gfx_vulkan_renderer lattice_gfx_vulkan_renderer;
 
 enum {
-  LATTICE_GFX_VULKAN_TARGET_PLUGIN = 1u << 0,
+  LATTICE_GFX_VULKAN_TARGET_TRANSPARENT = 1u << 0,
   LATTICE_GFX_VULKAN_TARGET_CLOSED = 1u << 1,
   LATTICE_GFX_VULKAN_TARGET_CONFIGURED = 1u << 2,
 };
@@ -38,14 +38,16 @@ typedef struct lattice_gfx_vulkan_target_v1 {
   uint32_t flags;
   uint64_t target_id;
   void *user_tag;
-  const char *output_name;
-  const char *plugin_id;
+  const char *target_name;
   uint32_t width;
   uint32_t height;
   uint64_t generation;
 } lattice_gfx_vulkan_target_v1;
 
-typedef size_t (*lattice_gfx_vulkan_target_count_fn)(void *user_data);
+/* Count and enumeration form one snapshot. Return nonzero on success; failed
+ * queries abort reconciliation and leave the current targets intact. */
+typedef int (*lattice_gfx_vulkan_target_count_fn)(void *user_data,
+                                                  size_t *count);
 typedef int (*lattice_gfx_vulkan_get_target_fn)(
     void *user_data, size_t index, lattice_gfx_vulkan_target_v1 *target);
 /* The renderer takes ownership of a non-null surface returned on success. */
@@ -63,7 +65,7 @@ typedef struct lattice_gfx_vulkan_surface_provider_v1 {
 
 typedef struct lattice_gfx_vulkan_settings_v1 {
   uint32_t struct_size;
-  const char *output_name;
+  const char *target_name;
   float clear_color[4];
   uint32_t audio_reactive;
   float audio_gain;
@@ -87,8 +89,6 @@ typedef struct lattice_gfx_vulkan_options_v1 {
   size_t image_count;
   const char *const *font_paths;
   size_t font_count;
-  const char *const *plugin_ids;
-  size_t plugin_count;
   const char *const *instance_extensions;
   size_t instance_extension_count;
 } lattice_gfx_vulkan_options_v1;
@@ -104,13 +104,16 @@ LATTICE_GFX_VULKAN_API void lattice_gfx_vulkan_renderer_destroy(
 LATTICE_GFX_VULKAN_API int lattice_gfx_vulkan_renderer_initialize(
     lattice_gfx_vulkan_renderer *renderer, char *error_buffer,
     size_t error_buffer_size);
-LATTICE_GFX_VULKAN_API void lattice_gfx_vulkan_renderer_set_audio_level(
-    lattice_gfx_vulkan_renderer *renderer, double level);
-/* Commands and their text/spectrum data are copied during this call.
- * user_tag remains an opaque borrowed identity value. */
-LATTICE_GFX_VULKAN_API void lattice_gfx_vulkan_renderer_set_commands(
+LATTICE_GFX_VULKAN_API int lattice_gfx_vulkan_renderer_set_audio_level(
+    lattice_gfx_vulkan_renderer *renderer, double level, char *error_buffer,
+    size_t error_buffer_size);
+/* State-changing functions are serialized by the host on one thread. Commands
+ * and their text/spectrum data are copied during this call. user_tag remains
+ * an opaque borrowed identity value and must remain stable while referenced. */
+LATTICE_GFX_VULKAN_API int lattice_gfx_vulkan_renderer_set_commands(
     lattice_gfx_vulkan_renderer *renderer,
-    const lattice_render_command_list *commands);
+    const lattice_render_command_list *commands, char *error_buffer,
+    size_t error_buffer_size);
 LATTICE_GFX_VULKAN_API int lattice_gfx_vulkan_renderer_reconcile(
     lattice_gfx_vulkan_renderer *renderer, char *error_buffer,
     size_t error_buffer_size);
