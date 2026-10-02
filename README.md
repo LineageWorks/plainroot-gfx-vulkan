@@ -29,6 +29,10 @@ adapter is still an early scene renderer rather than the final UI drawing API:
 - Coordinates are surface pixels; scale-factor policy and logical UI units are
   left to the host. Color values are finite normalized RGBA, with backend
   blending behavior owned by this Vulkan implementation.
+- Damage is tracked independently for every acquired swapchain image. Each
+  scene change is accumulated for all images; an image's pending region is
+  consumed after its submission, while other images catch up when acquired.
+  New swapchain images begin with full damage.
 - The `user_tag` value is borrowed identity metadata. It is never dereferenced
   or owned by the renderer and must remain a stable value while submitted
   commands refer to it.

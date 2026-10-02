@@ -34,9 +34,10 @@ struct VulkanRenderer::OutputFrame {
   VkExtent2D extent{};
   std::vector<VkImage> images;
   std::vector<bool> initialized;
+  std::vector<DamageRegion> image_damage;
   VkCommandBuffer command_buffer = VK_NULL_HANDLE;
   VkSemaphore image_available = VK_NULL_HANDLE;
-  VkSemaphore render_finished = VK_NULL_HANDLE;
+  std::vector<VkSemaphore> render_finished;
   VkFence in_flight = VK_NULL_HANDLE;
   VkBuffer staging_buffer = VK_NULL_HANDLE;
   VkDeviceMemory staging_memory = VK_NULL_HANDLE;
@@ -65,7 +66,7 @@ struct VulkanRenderer::OutputFrame {
   bool texture_uploaded = false;
   bool dirty = true;
   bool frame_submitted = false;
-  DamageRegion damage{};
+  DamageRegion initial_damage{};
   std::array<float, 4> clear_color{0.025F, 0.035F, 0.06F, 1.0F};
   bool audio_reactive = false;
   float audio_gain = 1.0F;
@@ -193,11 +194,56 @@ bool render_commands_equal(const lattice_render_command_list* left,
   return true;
 }
 
+void union_damage(DamageRegion& damage, float left, float top, float right,
+                  float bottom) {
+  if (right <= left || bottom <= top) return;
+  if (!damage.valid) {
+    damage = {true, left, top, right, bottom};
+    return;
+  }
+  damage.left = std::min(damage.left, left);
+  damage.top = std::min(damage.top, top);
+  damage.right = std::max(damage.right, right);
+  damage.bottom = std::max(damage.bottom, bottom);
+}
+
+template <typename Output>
+void mark_damage(Output& output, float left, float top, float right,
+                 float bottom) {
+  left = std::clamp(left, 0.0F, static_cast<float>(output.extent.width));
+  top = std::clamp(top, 0.0F, static_cast<float>(output.extent.height));
+  right = std::clamp(right, left, static_cast<float>(output.extent.width));
+  bottom = std::clamp(bottom, top, static_cast<float>(output.extent.height));
+  if (right <= left || bottom <= top) return;
+  output.dirty = true;
+  if (output.image_damage.empty()) {
+    union_damage(output.initial_damage, left, top, right, bottom);
+    return;
+  }
+  for (auto& damage : output.image_damage)
+    union_damage(damage, left, top, right, bottom);
+}
+
 template <typename Output>
 void mark_full_damage(Output& output) {
-  output.dirty = true;
-  output.damage = {true, 0.0F, 0.0F, static_cast<float>(output.extent.width),
-                   static_cast<float>(output.extent.height)};
+  mark_damage(output, 0.0F, 0.0F, static_cast<float>(output.extent.width),
+              static_cast<float>(output.extent.height));
+}
+
+template <typename Output>
+DamageRegion quantized_clip(const Output& output, float x, float y,
+                             float width, float height) {
+  if (width <= 0.0F || height <= 0.0F) return {};
+  const auto left = std::floor(std::clamp(
+      x, 0.0F, static_cast<float>(output.extent.width)));
+  const auto top = std::floor(std::clamp(
+      y, 0.0F, static_cast<float>(output.extent.height)));
+  const auto right = std::ceil(std::clamp(
+      x + width, 0.0F, static_cast<float>(output.extent.width)));
+  const auto bottom = std::ceil(std::clamp(
+      y + height, 0.0F, static_cast<float>(output.extent.height)));
+  if (right <= left || bottom <= top) return {};
+  return {true, left, top, right, bottom};
 }
 
 template <typename Output>
@@ -207,6 +253,66 @@ bool command_targets_output(const lattice_render_command_v1& command,
     return output.user_tag == command.user_tag;
   if (output.user_tag != nullptr) return false;
   return command.target_id == 0 || command.target_id == output.global_name;
+}
+
+template <typename Output>
+void mark_command_damage(const lattice_render_command_v1& command,
+                         const std::vector<text::TextQuad>* text_quads,
+                         Output& output) {
+  if (command.type == LATTICE_RENDER_COMMAND_CLEAR_COLOR) {
+    if (output.transparent_target) return;
+    if (command.user_tag != nullptr) {
+      if (output.user_tag == command.user_tag) mark_full_damage(output);
+    } else if (command.target_id == 0 ||
+               command.target_id == output.global_name) {
+      mark_full_damage(output);
+    }
+    return;
+  }
+  if (!command_targets_output(command, output)) return;
+  if (command.type == LATTICE_RENDER_COMMAND_TEXT) {
+    if (text_quads == nullptr) {
+      mark_full_damage(output);
+      return;
+    }
+    for (const auto& quad : *text_quads) {
+      float left = quad.x;
+      float top = quad.y;
+      float right = quad.x + quad.width;
+      float bottom = quad.y + quad.height;
+      if (quad.has_clip) {
+        const auto clip = quantized_clip(output, quad.clip_x, quad.clip_y,
+                                         quad.clip_width, quad.clip_height);
+        if (!clip.valid) continue;
+        left = std::max(left, clip.left);
+        top = std::max(top, clip.top);
+        right = std::min(right, clip.right);
+        bottom = std::min(bottom, clip.bottom);
+      }
+      mark_damage(output, left, top, right, bottom);
+    }
+    return;
+  }
+
+  float left = command.x;
+  float top = command.y;
+  float right = command.x + command.width;
+  float bottom = command.y + command.height;
+  if (command.type == LATTICE_RENDER_COMMAND_SPECTRUM_BARS) {
+    // Bars have a three-pixel minimum, so short visualizers can extend above
+    // the nominal rectangle.
+    top = command.y + command.height - std::max(3.0F, command.height);
+  }
+  if (command.has_clip) {
+    const auto clip = quantized_clip(output, command.clip_x, command.clip_y,
+                                     command.clip_width, command.clip_height);
+    if (!clip.valid) return;
+    left = std::max(left, clip.left);
+    top = std::max(top, clip.top);
+    right = std::min(right, clip.right);
+    bottom = std::min(bottom, clip.bottom);
+  }
+  mark_damage(output, left, top, right, bottom);
 }
 
 }  // namespace
@@ -329,6 +435,25 @@ bool VulkanRenderer::update_commands(
     prepared_commands.push_back(std::move(prepared));
   }
 
+  for (auto& output : outputs_) {
+    const auto changed_count = std::max(scene_commands_.size(),
+                                        prepared_commands.size());
+    for (std::size_t index = 0; index < changed_count; ++index) {
+      const bool has_old = index < scene_commands_.size();
+      const bool has_new = index < prepared_commands.size();
+      if (has_old && has_new &&
+          render_command_equal(scene_commands_[index].command,
+                               prepared_commands[index].command))
+        continue;
+      if (has_old)
+        mark_command_damage(scene_commands_[index].command,
+                            &scene_commands_[index].text_quads, *output);
+      if (has_new)
+        mark_command_damage(prepared_commands[index].command,
+                            &prepared_commands[index].text_quads, *output);
+    }
+  }
+
   lattice_render_command_list_destroy(scene_command_snapshot_);
   scene_command_snapshot_ = replacement;
   scene_commands_.swap(prepared_commands);
@@ -336,7 +461,6 @@ bool VulkanRenderer::update_commands(
   tagged_target_clear_colors_.swap(surface_colors);
   scene_clear_color_valid_ = clear_color_valid;
   scene_clear_color_ = clear_color;
-  for (auto& output : outputs_) mark_full_damage(*output);
   return true;
 }
 
@@ -417,9 +541,13 @@ bool VulkanRenderer::reconcile(std::string* error) {
     if (error != nullptr) *error = "unable to idle Vulkan before output update";
     return false;
   }
-
   std::vector<RenderTarget> current_targets;
   if (!targets(&current_targets, error)) return false;
+  const bool force_recreate = needs_recreate_;
+  if (force_recreate) {
+    for (auto& output : outputs_) destroy_output_frame(*output);
+    outputs_.clear();
+  }
   for (auto it = outputs_.begin(); it != outputs_.end();) {
     const auto target = std::find_if(
         current_targets.begin(), current_targets.end(), [&](const auto& value) {
@@ -451,9 +579,13 @@ bool VulkanRenderer::reconcile(std::string* error) {
         });
     if (existing != outputs_.end()) continue;
     if (!create_surface(target, error)) return false;
-    if (!create_output_frame(target, outputs_.back()->surface, error))
+    if (!create_output_frame(target, outputs_.back()->surface, error)) {
+      destroy_output_frame(*outputs_.back());
+      outputs_.pop_back();
       return false;
+    }
   }
+  needs_recreate_ = false;
   return true;
 }
 
@@ -824,7 +956,9 @@ bool VulkanRenderer::create_output_frame(const RenderTarget& target,
   swapchain_info.compositeAlpha = choose_composite_alpha(
       capabilities.supportedCompositeAlpha, output->transparent_target);
   swapchain_info.presentMode = VK_PRESENT_MODE_FIFO_KHR;
-  swapchain_info.clipped = VK_TRUE;
+  // Retained per-image damage requires every swapchain pixel to remain valid
+  // even when the surface is obscured.
+  swapchain_info.clipped = VK_FALSE;
   result = vkCreateSwapchainKHR(context_.device(), &swapchain_info, nullptr,
                                 &output->swapchain);
   if (result != VK_SUCCESS) {
@@ -847,6 +981,23 @@ bool VulkanRenderer::create_output_frame(const RenderTarget& target,
     return false;
   }
   output->initialized.assign(output->images.size(), false);
+  const DamageRegion initial_damage = output->initial_damage.valid
+                                          ? output->initial_damage
+                                          : DamageRegion{true, 0.0F, 0.0F,
+                                                         static_cast<float>(output->extent.width),
+                                                         static_cast<float>(output->extent.height)};
+  output->image_damage.assign(output->images.size(), initial_damage);
+  output->initial_damage = {};
+  output->render_finished.resize(output->images.size(), VK_NULL_HANDLE);
+  VkSemaphoreCreateInfo semaphore_info{VK_STRUCTURE_TYPE_SEMAPHORE_CREATE_INFO};
+  for (auto& semaphore : output->render_finished) {
+    result = vkCreateSemaphore(context_.device(), &semaphore_info, nullptr,
+                               &semaphore);
+    if (result != VK_SUCCESS) {
+      fail(error, "vkCreateSemaphore", result);
+      return false;
+    }
+  }
 
   VkCommandBufferAllocateInfo command_info{
       VK_STRUCTURE_TYPE_COMMAND_BUFFER_ALLOCATE_INFO};
@@ -858,15 +1009,8 @@ bool VulkanRenderer::create_output_frame(const RenderTarget& target,
     fail(error, "vkAllocateCommandBuffers", result);
     return false;
   }
-  VkSemaphoreCreateInfo semaphore_info{VK_STRUCTURE_TYPE_SEMAPHORE_CREATE_INFO};
   result = vkCreateSemaphore(context_.device(), &semaphore_info, nullptr,
                              &output->image_available);
-  if (result != VK_SUCCESS) {
-    fail(error, "vkCreateSemaphore", result);
-    return false;
-  }
-  result = vkCreateSemaphore(context_.device(), &semaphore_info, nullptr,
-                             &output->render_finished);
   if (result != VK_SUCCESS) {
     fail(error, "vkCreateSemaphore", result);
     return false;
@@ -880,8 +1024,8 @@ bool VulkanRenderer::create_output_frame(const RenderTarget& target,
   }
   if (output->image) {
     if (!create_staging_buffer(*output, error) ||
-        !create_image_resources(*output, error) ||
-        !create_solid_resources(*output, error))
+        !create_solid_resources(*output, error) ||
+        !create_image_resources(*output, error))
       return false;
   } else if (!create_solid_resources(*output, error)) {
     return false;
@@ -959,8 +1103,7 @@ bool VulkanRenderer::create_solid_resources(OutputFrame& output,
   VkAttachmentDescription attachment{};
   attachment.format = output.format;
   attachment.samples = VK_SAMPLE_COUNT_1_BIT;
-  attachment.loadOp = output.transparent_target ? VK_ATTACHMENT_LOAD_OP_CLEAR
-                                             : VK_ATTACHMENT_LOAD_OP_LOAD;
+  attachment.loadOp = VK_ATTACHMENT_LOAD_OP_CLEAR;
   attachment.storeOp = VK_ATTACHMENT_STORE_OP_STORE;
   attachment.initialLayout = VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL;
   attachment.finalLayout = VK_IMAGE_LAYOUT_PRESENT_SRC_KHR;
@@ -1318,63 +1461,6 @@ bool VulkanRenderer::create_image_resources(OutputFrame& output,
     return false;
   }
 
-  output.swapchain_views.resize(output.images.size());
-  for (std::size_t i = 0; i < output.images.size(); ++i) {
-    VkImageViewCreateInfo view_info{VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO};
-    view_info.image = output.images[i];
-    view_info.viewType = VK_IMAGE_VIEW_TYPE_2D;
-    view_info.format = output.format;
-    view_info.subresourceRange.aspectMask = VK_IMAGE_ASPECT_COLOR_BIT;
-    view_info.subresourceRange.levelCount = 1;
-    view_info.subresourceRange.layerCount = 1;
-    result = vkCreateImageView(context_.device(), &view_info, nullptr,
-                               &output.swapchain_views[i]);
-    if (result != VK_SUCCESS) {
-      fail(error, "vkCreateImageView", result);
-      return false;
-    }
-  }
-
-  VkAttachmentDescription attachment{};
-  attachment.format = output.format;
-  attachment.samples = VK_SAMPLE_COUNT_1_BIT;
-  attachment.loadOp = VK_ATTACHMENT_LOAD_OP_LOAD;
-  attachment.storeOp = VK_ATTACHMENT_STORE_OP_STORE;
-  attachment.initialLayout = VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL;
-  attachment.finalLayout = VK_IMAGE_LAYOUT_PRESENT_SRC_KHR;
-  VkAttachmentReference color_reference{0, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL};
-  VkSubpassDescription subpass{};
-  subpass.pipelineBindPoint = VK_PIPELINE_BIND_POINT_GRAPHICS;
-  subpass.colorAttachmentCount = 1;
-  subpass.pColorAttachments = &color_reference;
-  VkRenderPassCreateInfo render_pass_info{VK_STRUCTURE_TYPE_RENDER_PASS_CREATE_INFO};
-  render_pass_info.attachmentCount = 1;
-  render_pass_info.pAttachments = &attachment;
-  render_pass_info.subpassCount = 1;
-  render_pass_info.pSubpasses = &subpass;
-  result = vkCreateRenderPass(context_.device(), &render_pass_info, nullptr,
-                              &output.render_pass);
-  if (result != VK_SUCCESS) {
-    fail(error, "vkCreateRenderPass", result);
-    return false;
-  }
-  output.framebuffers.resize(output.swapchain_views.size());
-  for (std::size_t i = 0; i < output.swapchain_views.size(); ++i) {
-    VkFramebufferCreateInfo framebuffer_info{VK_STRUCTURE_TYPE_FRAMEBUFFER_CREATE_INFO};
-    framebuffer_info.renderPass = output.render_pass;
-    framebuffer_info.attachmentCount = 1;
-    framebuffer_info.pAttachments = &output.swapchain_views[i];
-    framebuffer_info.width = output.extent.width;
-    framebuffer_info.height = output.extent.height;
-    framebuffer_info.layers = 1;
-    result = vkCreateFramebuffer(context_.device(), &framebuffer_info, nullptr,
-                                 &output.framebuffers[i]);
-    if (result != VK_SUCCESS) {
-      fail(error, "vkCreateFramebuffer", result);
-      return false;
-    }
-  }
-
   std::vector<std::uint32_t> vertex_code;
   std::vector<std::uint32_t> fragment_code;
   if (!read_shader("image.vert.spv", &vertex_code, error) ||
@@ -1538,24 +1624,65 @@ bool VulkanRenderer::render_output(OutputFrame& output, std::string* error) {
   }
   if (result != VK_SUCCESS && result != VK_SUBOPTIMAL_KHR) {
     fail(error, "vkAcquireNextImageKHR", result);
+    needs_recreate_ = true;
     return false;
   }
-  result = vkResetFences(context_.device(), 1, &output.in_flight);
-  if (result != VK_SUCCESS) {
-    fail(error, "vkResetFences", result);
+  if (result == VK_SUBOPTIMAL_KHR) needs_recreate_ = true;
+  const auto retire_acquired_image = [&] {
+    needs_recreate_ = true;
+    VkPipelineStageFlags wait_stage = VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT;
+    VkSubmitInfo wait_acquire{VK_STRUCTURE_TYPE_SUBMIT_INFO};
+    wait_acquire.waitSemaphoreCount = 1;
+    wait_acquire.pWaitSemaphores = &output.image_available;
+    wait_acquire.pWaitDstStageMask = &wait_stage;
+    if (vkQueueSubmit(context_.queue(), 1, &wait_acquire, VK_NULL_HANDLE) ==
+        VK_SUCCESS)
+      vkQueueWaitIdle(context_.queue());
+  };
+  if (image_index >= output.image_damage.size() ||
+      image_index >= output.initialized.size() ||
+      image_index >= output.render_finished.size()) {
+    if (error != nullptr) *error = "acquired swapchain image state is unavailable";
+    retire_acquired_image();
     return false;
   }
+  DamageRegion image_damage = output.image_damage[image_index];
+  if (!image_damage.valid || !output.initialized[image_index])
+    image_damage = {true, 0.0F, 0.0F, static_cast<float>(output.extent.width),
+                    static_cast<float>(output.extent.height)};
+  const auto damage_left = static_cast<std::int32_t>(std::floor(std::clamp(
+      image_damage.left, 0.0F, static_cast<float>(output.extent.width))));
+  const auto damage_top = static_cast<std::int32_t>(std::floor(std::clamp(
+      image_damage.top, 0.0F, static_cast<float>(output.extent.height))));
+  const auto damage_right = static_cast<std::int32_t>(std::ceil(std::clamp(
+      image_damage.right, static_cast<float>(damage_left),
+      static_cast<float>(output.extent.width))));
+  const auto damage_bottom = static_cast<std::int32_t>(std::ceil(std::clamp(
+      image_damage.bottom, static_cast<float>(damage_top),
+      static_cast<float>(output.extent.height))));
+  if (damage_right <= damage_left || damage_bottom <= damage_top) {
+    if (error != nullptr) *error = "acquired swapchain image has empty damage";
+    retire_acquired_image();
+    return false;
+  }
+  const VkRect2D damage_scissor{
+      {damage_left, damage_top},
+      {static_cast<std::uint32_t>(damage_right - damage_left),
+       static_cast<std::uint32_t>(damage_bottom - damage_top)}};
   result = vkResetCommandBuffer(output.command_buffer, 0);
   if (result != VK_SUCCESS) {
     fail(error, "vkResetCommandBuffer", result);
+    retire_acquired_image();
     return false;
   }
   VkCommandBufferBeginInfo begin_info{VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO};
   result = vkBeginCommandBuffer(output.command_buffer, &begin_info);
   if (result != VK_SUCCESS) {
     fail(error, "vkBeginCommandBuffer", result);
+    retire_acquired_image();
     return false;
   }
+  bool texture_upload_recorded = false;
   if (output.image != nullptr || output.solid_pipeline != VK_NULL_HANDLE) {
     if (output.image != nullptr && !output.texture_uploaded) {
       VkImageMemoryBarrier texture_to_transfer{VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER};
@@ -1585,7 +1712,7 @@ bool VulkanRenderer::render_output(OutputFrame& output, std::string* error) {
       vkCmdPipelineBarrier(output.command_buffer, VK_PIPELINE_STAGE_TRANSFER_BIT,
                            VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT, 0, 0, nullptr, 0,
                            nullptr, 1, &texture_to_shader);
-      output.texture_uploaded = true;
+      texture_upload_recorded = true;
     }
     if (!output.initialized[image_index]) {
       VkImageMemoryBarrier to_clear{VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER};
@@ -1635,22 +1762,8 @@ bool VulkanRenderer::render_output(OutputFrame& output, std::string* error) {
     render_pass_begin.framebuffer = output.framebuffers[image_index];
     VkClearValue render_clear{};
     render_clear.color = {{0.0F, 0.0F, 0.0F, 0.0F}};
-    if (output.transparent_target) {
-      render_pass_begin.clearValueCount = 1;
-      render_pass_begin.pClearValues = &render_clear;
-    }
-    const auto damage_left = std::clamp(output.damage.left, 0.0F,
-                                        static_cast<float>(output.extent.width));
-    const auto damage_top = std::clamp(output.damage.top, 0.0F,
-                                       static_cast<float>(output.extent.height));
-    const auto damage_right = std::clamp(output.damage.right, damage_left,
-                                         static_cast<float>(output.extent.width));
-    const auto damage_bottom = std::clamp(output.damage.bottom, damage_top,
-                                          static_cast<float>(output.extent.height));
-    const VkRect2D damage_scissor{
-        {static_cast<std::int32_t>(damage_left), static_cast<std::int32_t>(damage_top)},
-        {static_cast<std::uint32_t>(damage_right - damage_left),
-         static_cast<std::uint32_t>(damage_bottom - damage_top)}};
+    render_pass_begin.clearValueCount = 1;
+    render_pass_begin.pClearValues = &render_clear;
     render_pass_begin.renderArea = damage_scissor;
     vkCmdBeginRenderPass(output.command_buffer, &render_pass_begin,
                          VK_SUBPASS_CONTENTS_INLINE);
@@ -1665,14 +1778,26 @@ bool VulkanRenderer::render_output(OutputFrame& output, std::string* error) {
         vkCmdSetScissor(output.command_buffer, 0, 1, &scissor);
         return false;
       }
-      const auto left = std::max(static_cast<float>(scissor.offset.x), x);
-      const auto top = std::max(static_cast<float>(scissor.offset.y), y);
+      const auto clip = quantized_clip(output, x, y, width, height);
+      if (!clip.valid) {
+        VkRect2D empty{scissor.offset, {0, 0}};
+        vkCmdSetScissor(output.command_buffer, 0, 1, &empty);
+        return true;
+      }
+      const auto clip_left = static_cast<std::int32_t>(clip.left);
+      const auto clip_top = static_cast<std::int32_t>(clip.top);
+      const auto clip_right = static_cast<std::int32_t>(clip.right);
+      const auto clip_bottom = static_cast<std::int32_t>(clip.bottom);
+      const auto left = std::max(scissor.offset.x, clip_left);
+      const auto top = std::max(scissor.offset.y, clip_top);
       const auto right = std::min(
-          static_cast<float>(scissor.offset.x + scissor.extent.width), x + width);
+          scissor.offset.x + static_cast<std::int32_t>(scissor.extent.width),
+          clip_right);
       const auto bottom = std::min(
-          static_cast<float>(scissor.offset.y + scissor.extent.height), y + height);
+          scissor.offset.y + static_cast<std::int32_t>(scissor.extent.height),
+          clip_bottom);
       VkRect2D clipped{
-          {static_cast<std::int32_t>(left), static_cast<std::int32_t>(top)},
+          {left, top},
           {right > left ? static_cast<std::uint32_t>(right - left) : 0,
            bottom > top ? static_cast<std::uint32_t>(bottom - top) : 0}};
       vkCmdSetScissor(output.command_buffer, 0, 1, &clipped);
@@ -1824,9 +1949,16 @@ bool VulkanRenderer::render_output(OutputFrame& output, std::string* error) {
     result = vkEndCommandBuffer(output.command_buffer);
     if (result != VK_SUCCESS) {
       fail(error, "vkEndCommandBuffer", result);
+      retire_acquired_image();
       return false;
     }
-    VkPipelineStageFlags wait_stage = VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT;
+    result = vkResetFences(context_.device(), 1, &output.in_flight);
+    if (result != VK_SUCCESS) {
+      fail(error, "vkResetFences", result);
+      retire_acquired_image();
+      return false;
+    }
+    VkPipelineStageFlags wait_stage = VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT;
     VkSubmitInfo submit{VK_STRUCTURE_TYPE_SUBMIT_INFO};
     submit.waitSemaphoreCount = 1;
     submit.pWaitSemaphores = &output.image_available;
@@ -1834,24 +1966,28 @@ bool VulkanRenderer::render_output(OutputFrame& output, std::string* error) {
     submit.commandBufferCount = 1;
     submit.pCommandBuffers = &output.command_buffer;
     submit.signalSemaphoreCount = 1;
-    submit.pSignalSemaphores = &output.render_finished;
+    submit.pSignalSemaphores = &output.render_finished[image_index];
     result = vkQueueSubmit(context_.queue(), 1, &submit, output.in_flight);
     if (result != VK_SUCCESS) {
       fail(error, "vkQueueSubmit", result);
+      retire_acquired_image();
       return false;
     }
+    output.frame_submitted = true;
+    output.initialized[image_index] = true;
+    output.image_damage[image_index] = {};
+    if (texture_upload_recorded) output.texture_uploaded = true;
     VkPresentInfoKHR present{VK_STRUCTURE_TYPE_PRESENT_INFO_KHR};
     present.waitSemaphoreCount = 1;
-    present.pWaitSemaphores = &output.render_finished;
+    present.pWaitSemaphores = &output.render_finished[image_index];
     present.swapchainCount = 1;
     present.pSwapchains = &output.swapchain;
     present.pImageIndices = &image_index;
     result = vkQueuePresentKHR(context_.queue(), &present);
-    output.initialized[image_index] = true;
-    output.frame_submitted = true;
     if (result != VK_SUCCESS && result != VK_SUBOPTIMAL_KHR &&
         result != VK_ERROR_OUT_OF_DATE_KHR) {
       fail(error, "vkQueuePresentKHR", result);
+      needs_recreate_ = true;
       return false;
     }
     if (result == VK_SUBOPTIMAL_KHR || result == VK_ERROR_OUT_OF_DATE_KHR)
@@ -1914,9 +2050,16 @@ bool VulkanRenderer::render_output(OutputFrame& output, std::string* error) {
   result = vkEndCommandBuffer(output.command_buffer);
   if (result != VK_SUCCESS) {
     fail(error, "vkEndCommandBuffer", result);
+    retire_acquired_image();
     return false;
   }
-  VkPipelineStageFlags wait_stage = VK_PIPELINE_STAGE_TRANSFER_BIT;
+  result = vkResetFences(context_.device(), 1, &output.in_flight);
+  if (result != VK_SUCCESS) {
+    fail(error, "vkResetFences", result);
+    retire_acquired_image();
+    return false;
+  }
+  VkPipelineStageFlags wait_stage = VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT;
   VkSubmitInfo submit{VK_STRUCTURE_TYPE_SUBMIT_INFO};
   submit.waitSemaphoreCount = 1;
   submit.pWaitSemaphores = &output.image_available;
@@ -1924,23 +2067,27 @@ bool VulkanRenderer::render_output(OutputFrame& output, std::string* error) {
   submit.commandBufferCount = 1;
   submit.pCommandBuffers = &output.command_buffer;
   submit.signalSemaphoreCount = 1;
-  submit.pSignalSemaphores = &output.render_finished;
+  submit.pSignalSemaphores = &output.render_finished[image_index];
   result = vkQueueSubmit(context_.queue(), 1, &submit, output.in_flight);
   if (result != VK_SUCCESS) {
     fail(error, "vkQueueSubmit", result);
+    retire_acquired_image();
     return false;
   }
+  output.frame_submitted = true;
+  output.initialized[image_index] = true;
+  output.image_damage[image_index] = {};
   VkPresentInfoKHR present{VK_STRUCTURE_TYPE_PRESENT_INFO_KHR};
   present.waitSemaphoreCount = 1;
-  present.pWaitSemaphores = &output.render_finished;
+  present.pWaitSemaphores = &output.render_finished[image_index];
   present.swapchainCount = 1;
   present.pSwapchains = &output.swapchain;
   present.pImageIndices = &image_index;
   result = vkQueuePresentKHR(context_.queue(), &present);
-  output.initialized[image_index] = true;
   if (result != VK_SUCCESS && result != VK_SUBOPTIMAL_KHR &&
       result != VK_ERROR_OUT_OF_DATE_KHR) {
     fail(error, "vkQueuePresentKHR", result);
+    needs_recreate_ = true;
     return false;
   }
   if (result == VK_SUBOPTIMAL_KHR || result == VK_ERROR_OUT_OF_DATE_KHR)
@@ -1953,14 +2100,15 @@ bool VulkanRenderer::render_frame(std::string* error) {
     if (error != nullptr) *error = "cannot render with an uninitialized renderer";
     return false;
   }
+  if (needs_recreate_) {
+    if (error != nullptr) *error = "renderer outputs require reconciliation";
+    return false;
+  }
   if (!upload_text_atlas(error)) return false;
   for (auto& output : outputs_) {
     if (!output->dirty) continue;
     if (!render_output(*output, error)) return false;
-    if (output->frame_submitted) {
-      output->dirty = false;
-      output->damage.valid = false;
-    }
+    if (output->frame_submitted) output->dirty = false;
   }
   return true;
 }
@@ -2009,8 +2157,9 @@ void VulkanRenderer::destroy_output_frame(OutputFrame& output) {
     vkFreeMemory(context_.device(), output.texture_memory, nullptr);
   if (output.in_flight != VK_NULL_HANDLE)
     vkDestroyFence(context_.device(), output.in_flight, nullptr);
-  if (output.render_finished != VK_NULL_HANDLE)
-    vkDestroySemaphore(context_.device(), output.render_finished, nullptr);
+  for (const auto semaphore : output.render_finished)
+    if (semaphore != VK_NULL_HANDLE)
+      vkDestroySemaphore(context_.device(), semaphore, nullptr);
   if (output.image_available != VK_NULL_HANDLE)
     vkDestroySemaphore(context_.device(), output.image_available, nullptr);
   if (output.command_buffer != VK_NULL_HANDLE)
