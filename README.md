@@ -52,12 +52,13 @@ API:
   or owned by the renderer and must remain a stable value while submitted
   commands refer to it.
 
-Before `lattice-ui` depends on this API broadly, validate these contracts with
-a small resizable-window consumer and exercise target recreation, fractional
-scales, image updates, and text layout. Keep future input, accessibility, and
-paragraph layout policy in their appropriate shared layers. `lattice-wayland`
-should remain a separate owner of surfaces, input, output scale, and native
-lifecycle.
+Before `lattice-toolkit` integrates this API broadly, validate these contracts
+with a small resizable-window consumer and exercise target recreation,
+fractional scales, image updates, and text layout. Keep input, accessibility,
+and paragraph layout policy in their appropriate shared layers.
+`lattice-wayland` remains the owner of surfaces, input, output scale, and
+native lifecycle; `lattice-toolkit` will coordinate those services with UI and
+rendering.
 
 Build and install after `lattice-render`:
 
