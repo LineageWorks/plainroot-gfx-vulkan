@@ -72,3 +72,8 @@ meson install -C builddir
 Meson installs the shared library, public headers, pkg-config metadata, and
 SPIR-V shaders under `share/lattice-gfx-vulkan/shaders`. Consumers should
 depend on `lattice-gfx-vulkan >= 0.1.0` through Meson/pkg-config.
+
+For development runs that use an uninstalled renderer build, set
+`LATTICE_GFX_VULKAN_SHADER_DIR` to that build's `shaders` directory. This
+overrides the installed shader path so shader edits can be checked without
+installing the library or shader files.

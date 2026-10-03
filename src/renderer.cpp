@@ -4,6 +4,7 @@
 #include <atomic>
 #include <array>
 #include <cmath>
+#include <cstdlib>
 #include <cstring>
 #include <fstream>
 #include <filesystem>
@@ -165,6 +166,9 @@ VkCompositeAlphaFlagBitsKHR choose_composite_alpha(
 bool read_shader(const char* name, std::vector<std::uint32_t>* code,
                 std::string* error) {
   std::vector<std::filesystem::path> candidates;
+  if (const char* shader_dir = std::getenv("LATTICE_GFX_VULKAN_SHADER_DIR");
+      shader_dir != nullptr && shader_dir[0] != '\0')
+    candidates.emplace_back(std::filesystem::path(shader_dir) / name);
   candidates.emplace_back(std::filesystem::path(LATTICE_GFX_VULKAN_SHADER_DIR) /
                           name);
   std::error_code filesystem_error;
