@@ -77,3 +77,7 @@ For development runs that use an uninstalled renderer build, set
 `LATTICE_GFX_VULKAN_SHADER_DIR` to that build's `shaders` directory. This
 overrides the installed shader path so shader edits can be checked without
 installing the library or shader files.
+
+## License
+
+Copyright © 2026 Alexei Nasra. This project is licensed under the GNU Lesser General Public License, version 3 or any later version. See [LICENSE](LICENSE) and [COPYING](COPYING).

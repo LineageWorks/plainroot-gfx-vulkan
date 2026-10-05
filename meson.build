@@ -2,6 +2,8 @@ project(
   'lattice-gfx-vulkan',
   'cpp',
   version: '0.2.0',
+  license: 'LGPL-3.0-or-later',
+  license_files: ['LICENSE', 'COPYING'],
   meson_version: '>= 1.3.0',
   default_options: [
     'warning_level=3',
