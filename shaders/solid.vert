@@ -2,8 +2,11 @@
 
 layout(push_constant) uniform Solid {
   vec4 rectangle;
-  vec4 color;
-  vec4 radius;
+  vec2 radius;
+  vec2 modes;
+  vec4 points;
+  vec4 stop_positions;
+  vec4 stop_colors[4];
 } solid;
 
 layout(location = 0) out vec2 local_coordinate;

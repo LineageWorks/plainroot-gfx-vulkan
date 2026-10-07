@@ -492,6 +492,7 @@ bool VulkanRenderer::update_commands(
       continue;
     }
     if (command.type != LATTICE_RENDER_COMMAND_RECTANGLE &&
+        command.type != LATTICE_RENDER_COMMAND_ELLIPSE &&
         command.type != LATTICE_RENDER_COMMAND_TEXT &&
         command.type != LATTICE_RENDER_COMMAND_SPECTRUM_BARS)
       continue;
@@ -611,6 +612,7 @@ bool VulkanRenderer::submit_frame(const lattice_gfx_vulkan_frame_v1& frame,
       }
       if (command.type == LATTICE_RENDER_COMMAND_CLEAR_COLOR ||
           command.type == LATTICE_RENDER_COMMAND_RECTANGLE ||
+          command.type == LATTICE_RENDER_COMMAND_ELLIPSE ||
           command.type == LATTICE_RENDER_COMMAND_TEXT ||
           command.type == LATTICE_RENDER_COMMAND_SPECTRUM_BARS)
         replacement.push_back(std::move(prepared));
@@ -726,6 +728,12 @@ bool VulkanRenderer::submit_frame_v2(const lattice_gfx_vulkan_frame_v2& frame,
       } else if (source.base.type == LATTICE_RENDER_COMMAND_SPECTRUM_BARS) {
         prepared.owned_spectrum.assign(source.base.spectrum,
                                        source.base.spectrum + source.base.spectrum_count);
+      } else if (source.base.type == LATTICE_RENDER_COMMAND_GRADIENT_RECTANGLE ||
+                 source.base.type == LATTICE_RENDER_COMMAND_GRADIENT_ELLIPSE) {
+        prepared.owned_spectrum.assign(source.base.spectrum,
+                                       source.base.spectrum + source.base.spectrum_count);
+        std::copy(std::begin(source.uv), std::end(source.uv),
+                  std::begin(prepared.image_uv));
       } else if (source.base.type == LATTICE_RENDER_COMMAND_IMAGE) {
         if (runtime_images_.find(source.image_id) == runtime_images_.end()) {
           if (error != nullptr) *error = "frame references an unknown runtime image";
@@ -747,7 +755,10 @@ bool VulkanRenderer::submit_frame_v2(const lattice_gfx_vulkan_frame_v2& frame,
                   clear_color.begin());
         clear_valid = true;
       }
-      if (source.base.type <= LATTICE_RENDER_COMMAND_TEXT_LAYOUT)
+      if (source.base.type <= LATTICE_RENDER_COMMAND_TEXT_LAYOUT ||
+          source.base.type == LATTICE_RENDER_COMMAND_ELLIPSE ||
+          source.base.type == LATTICE_RENDER_COMMAND_GRADIENT_RECTANGLE ||
+          source.base.type == LATTICE_RENDER_COMMAND_GRADIENT_ELLIPSE)
         replacement.push_back(std::move(prepared));
     }
   } catch (...) {
@@ -1837,7 +1848,7 @@ bool VulkanRenderer::create_solid_resources(OutputFrame& output,
   VkPipelineLayoutCreateInfo layout_info{VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO};
   VkPushConstantRange push_constants{};
   push_constants.stageFlags = VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT;
-  push_constants.size = sizeof(float) * 12;
+  push_constants.size = sizeof(float) * 32;
   layout_info.pushConstantRangeCount = 1;
   layout_info.pPushConstantRanges = &push_constants;
   result = vkCreatePipelineLayout(context_.device(), &layout_info, nullptr,
@@ -2526,7 +2537,8 @@ bool VulkanRenderer::render_output(OutputFrame& output, std::string* error) {
       vkCmdDraw(output.command_buffer, 6, 1, 0, 0);
       vkCmdSetScissor(output.command_buffer, 0, 1, &scissor);
     };
-    const auto draw_rectangle = [&](const render::Command& command) {
+    const auto draw_rectangle = [&](const PreparedCommand& prepared) {
+      const auto& command = prepared.command;
       vkCmdBindPipeline(output.command_buffer, VK_PIPELINE_BIND_POINT_GRAPHICS,
                         output.solid_pipeline);
       if (set_draw_scissor(command.has_clip, command.clip_x, command.clip_y,
@@ -2542,11 +2554,44 @@ bool VulkanRenderer::render_output(OutputFrame& output, std::string* error) {
                            static_cast<float>(output.extent.height);
       const float radius = std::min(command.corner_radius,
                                     0.5F * std::min(command.width, command.height));
-      const float rectangle[12] = {
-          x, y, width, height, command.color[0], command.color[1],
-          command.color[2], command.color[3],
-          command.width > 0.0F ? radius / command.width : 0.0F,
-          command.height > 0.0F ? radius / command.height : 0.0F, 0.0F, 0.0F};
+      float rectangle[32]{};
+      rectangle[0] = x;
+      rectangle[1] = y;
+      rectangle[2] = width;
+      rectangle[3] = height;
+      rectangle[4] = command.width > 0.0F ? radius / command.width : 0.0F;
+      rectangle[5] = command.height > 0.0F ? radius / command.height : 0.0F;
+      rectangle[6] = command.type == LATTICE_RENDER_COMMAND_ELLIPSE ||
+                             command.type == LATTICE_RENDER_COMMAND_GRADIENT_ELLIPSE
+                         ? 1.0F : 0.0F;
+      rectangle[7] = command.type == LATTICE_RENDER_COMMAND_GRADIENT_RECTANGLE ||
+                             command.type == LATTICE_RENDER_COMMAND_GRADIENT_ELLIPSE
+                         ? static_cast<float>(command.bar_channel) : 0.0F;
+      rectangle[8] = prepared.image_uv[0];
+      rectangle[9] = prepared.image_uv[1];
+      rectangle[10] = prepared.image_uv[2];
+      rectangle[11] = prepared.image_uv[3];
+      for (int index = 0; index < 4; ++index) {
+        rectangle[12 + index] = index == 0 ? 0.0F : 1.0F;
+        std::copy(std::begin(command.color), std::end(command.color),
+                  rectangle + 16 + index * 4);
+      }
+      if (rectangle[7] != 0.0F && prepared.owned_spectrum.size() >= 10) {
+        for (uint32_t stop = 0; stop < command.bar_count && stop < 4; ++stop) {
+          const size_t offset = static_cast<size_t>(stop) * 5;
+          rectangle[12 + stop] = static_cast<float>(prepared.owned_spectrum[offset]);
+          for (uint32_t component = 0; component < 4; ++component)
+            rectangle[16 + stop * 4 + component] = static_cast<float>(
+                prepared.owned_spectrum[offset + component + 1]);
+        }
+        const auto last = std::min<uint32_t>(command.bar_count, 4) - 1;
+        for (uint32_t stop = command.bar_count; stop < 4; ++stop) {
+          rectangle[12 + stop] = 1.0F;
+          std::copy(rectangle + 16 + last * 4,
+                    rectangle + 20 + last * 4,
+                    rectangle + 16 + stop * 4);
+        }
+      }
       vkCmdPushConstants(output.command_buffer, output.solid_pipeline_layout,
                          VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT,
                          0, sizeof(rectangle), rectangle);
@@ -2585,7 +2630,9 @@ bool VulkanRenderer::render_output(OutputFrame& output, std::string* error) {
         bar.clip_y = command.clip_y;
         bar.clip_width = command.clip_width;
         bar.clip_height = command.clip_height;
-        draw_rectangle(bar);
+        PreparedCommand prepared_bar;
+        prepared_bar.command = bar;
+        draw_rectangle(prepared_bar);
       }
     };
     const auto draw_target_commands = [&](bool draw_rectangles) {
@@ -2599,8 +2646,11 @@ bool VulkanRenderer::render_output(OutputFrame& output, std::string* error) {
           continue;
         if (command.type == LATTICE_RENDER_COMMAND_IMAGE) {
           draw_image(prepared);
-        } else if (command.type == LATTICE_RENDER_COMMAND_RECTANGLE) {
-          if (draw_rectangles) draw_rectangle(command);
+        } else if (command.type == LATTICE_RENDER_COMMAND_RECTANGLE ||
+                   command.type == LATTICE_RENDER_COMMAND_ELLIPSE ||
+                   command.type == LATTICE_RENDER_COMMAND_GRADIENT_RECTANGLE ||
+                   command.type == LATTICE_RENDER_COMMAND_GRADIENT_ELLIPSE) {
+          if (draw_rectangles) draw_rectangle(prepared);
         } else if (command.type == LATTICE_RENDER_COMMAND_SPECTRUM_BARS) {
           if (draw_rectangles) draw_spectrum_bars(command);
         } else if (command.type == LATTICE_RENDER_COMMAND_TEXT) {
