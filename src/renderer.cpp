@@ -1,5 +1,7 @@
 #include "renderer.hpp"
 
+#include <dlfcn.h>
+
 #include <algorithm>
 #include <atomic>
 #include <array>
@@ -169,13 +171,18 @@ bool read_shader(const char* name, std::vector<std::uint32_t>* code,
   if (const char* shader_dir = std::getenv("LATTICE_GFX_VULKAN_SHADER_DIR");
       shader_dir != nullptr && shader_dir[0] != '\0')
     candidates.emplace_back(std::filesystem::path(shader_dir) / name);
-  candidates.emplace_back(std::filesystem::path(LATTICE_GFX_VULKAN_SHADER_DIR) /
-                          name);
+  Dl_info library_info{};
+  if (dladdr(reinterpret_cast<const void*>(&read_shader), &library_info) != 0 &&
+      library_info.dli_fname != nullptr)
+    candidates.push_back(std::filesystem::path(library_info.dli_fname)
+                             .parent_path() / "shaders" / name);
   std::error_code filesystem_error;
   const auto executable = std::filesystem::read_symlink(
       "/proc/self/exe", filesystem_error);
   if (!filesystem_error) candidates.push_back(executable.parent_path() / "shaders" / name);
   candidates.push_back(std::filesystem::current_path() / "shaders" / name);
+  candidates.emplace_back(std::filesystem::path(LATTICE_GFX_VULKAN_SHADER_DIR) /
+                          name);
   for (const auto& path : candidates) {
     std::ifstream file(path, std::ios::binary | std::ios::ate);
     if (!file) continue;

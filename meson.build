@@ -17,6 +17,7 @@ render_dep = dependency('lattice-render', version: '>= 0.2.0')
 freetype_dep = dependency('freetype2', version: '>= 2.10')
 harfbuzz_dep = dependency('harfbuzz', version: '>= 2.6')
 glslc = find_program('glslc')
+dl_dep = meson.get_compiler('cpp').find_library('dl', required: false)
 
 shader_install_dir = join_paths(
   get_option('prefix'), get_option('datadir'), 'lattice-gfx-vulkan', 'shaders')
@@ -37,7 +38,7 @@ gfx_library = library(
     '-DLATTICE_GFX_VULKAN_SHADER_DIR="' + shader_install_dir + '"',
     '-fvisibility-inlines-hidden',
   ],
-  dependencies: [vulkan_dep, render_dep, freetype_dep, harfbuzz_dep],
+  dependencies: [vulkan_dep, render_dep, freetype_dep, harfbuzz_dep, dl_dep],
   version: meson.project_version(),
   soversion: '0',
   gnu_symbol_visibility: 'hidden',
