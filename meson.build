@@ -69,3 +69,10 @@ polygon_mesh_tests = executable(
   include_directories: include_directories('src'),
 )
 test('Vulkan convex polygon triangulation', polygon_mesh_tests)
+solid_shape_tests = executable(
+  'lattice-gfx-vulkan-solid-shape-tests',
+  'tests/solid_shape_test.cpp',
+  include_directories: include_directories('src'),
+  dependencies: render_dep,
+)
+test('Vulkan solid shape push constants', solid_shape_tests)

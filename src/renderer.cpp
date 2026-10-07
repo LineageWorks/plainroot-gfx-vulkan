@@ -1,5 +1,6 @@
 #include "renderer.hpp"
 #include "polygon_mesh.hpp"
+#include "solid_shape.hpp"
 
 #include <dlfcn.h>
 
@@ -2565,57 +2566,12 @@ bool VulkanRenderer::render_output(OutputFrame& output, std::string* error) {
       if (set_draw_scissor(command.has_clip, command.clip_x, command.clip_y,
                            command.clip_width, command.clip_height))
         return;
-      const float x = 2.0F * command.x / static_cast<float>(output.extent.width) - 1.0F;
-      const float y = 2.0F * command.y /
-                          static_cast<float>(output.extent.height) -
-                      1.0F;
-      const float width = 2.0F * command.width /
-                          static_cast<float>(output.extent.width);
-      const float height = 2.0F * command.height /
-                           static_cast<float>(output.extent.height);
-      const float radius = std::min(command.corner_radius,
-                                    0.5F * std::min(command.width, command.height));
-      float rectangle[32]{};
-      rectangle[0] = x;
-      rectangle[1] = y;
-      rectangle[2] = width;
-      rectangle[3] = height;
-      rectangle[4] = command.width > 0.0F ? radius / command.width : 0.0F;
-      rectangle[5] = command.height > 0.0F ? radius / command.height : 0.0F;
-      rectangle[6] = command.type == LATTICE_RENDER_COMMAND_ELLIPSE ||
-                             command.type == LATTICE_RENDER_COMMAND_GRADIENT_ELLIPSE
-                         ? 1.0F : 0.0F;
-      rectangle[7] = command.type == LATTICE_RENDER_COMMAND_GRADIENT_RECTANGLE ||
-                             command.type == LATTICE_RENDER_COMMAND_GRADIENT_ELLIPSE
-                         ? static_cast<float>(command.bar_channel) : 0.0F;
-      rectangle[8] = prepared.image_uv[0];
-      rectangle[9] = prepared.image_uv[1];
-      rectangle[10] = prepared.image_uv[2];
-      rectangle[11] = prepared.image_uv[3];
-      for (int index = 0; index < 4; ++index) {
-        rectangle[12 + index] = index == 0 ? 0.0F : 1.0F;
-        std::copy(std::begin(command.color), std::end(command.color),
-                  rectangle + 16 + index * 4);
-      }
-      if (rectangle[7] != 0.0F && prepared.owned_spectrum.size() >= 10) {
-        for (uint32_t stop = 0; stop < command.bar_count && stop < 4; ++stop) {
-          const size_t offset = static_cast<size_t>(stop) * 5;
-          rectangle[12 + stop] = static_cast<float>(prepared.owned_spectrum[offset]);
-          for (uint32_t component = 0; component < 4; ++component)
-            rectangle[16 + stop * 4 + component] = static_cast<float>(
-                prepared.owned_spectrum[offset + component + 1]);
-        }
-        const auto last = std::min<uint32_t>(command.bar_count, 4) - 1;
-        for (uint32_t stop = command.bar_count; stop < 4; ++stop) {
-          rectangle[12 + stop] = 1.0F;
-          std::copy(rectangle + 16 + last * 4,
-                    rectangle + 20 + last * 4,
-                    rectangle + 16 + stop * 4);
-        }
-      }
+      const auto rectangle = detail::make_solid_shape_push_constants(
+          command, prepared.owned_spectrum, prepared.image_uv,
+          output.extent.width, output.extent.height);
       vkCmdPushConstants(output.command_buffer, output.solid_pipeline_layout,
                          VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT,
-                         0, sizeof(rectangle), rectangle);
+                         0, sizeof(rectangle), rectangle.data());
       vkCmdDraw(output.command_buffer, 6, 1, 0, 0);
       vkCmdSetScissor(output.command_buffer, 0, 1, &scissor);
     };
@@ -2650,37 +2606,11 @@ bool VulkanRenderer::render_output(OutputFrame& output, std::string* error) {
       vkCmdSetScissor(output.command_buffer, 0, 1, &scissor);
     };
     const auto draw_spectrum_bars = [&](const render::Command& command) {
-      if (command.bar_count == 0 || command.spectrum == nullptr ||
-          command.spectrum_count < command.bar_count)
+      std::vector<render::Command> bars;
+      if (!detail::make_spectrum_bar_commands(command, output.content_scale,
+                                               &bars))
         return;
-      const float usable_width = command.width - command.bar_gap *
-          static_cast<float>(command.bar_count - 1);
-      const float bar_width = usable_width / static_cast<float>(command.bar_count);
-      if (bar_width <= 0.0F) return;
-      for (std::uint32_t index = 0; index < command.bar_count; ++index) {
-        const double value = std::clamp(command.spectrum[index], 0.0, 1.0);
-        render::Command bar{};
-        bar.type = LATTICE_RENDER_COMMAND_RECTANGLE;
-        bar.target_id = command.target_id;
-        bar.user_tag = command.user_tag;
-        // Match the legacy visualizer's amplitude-based gradient: quiet bars
-        // are deep blue and energetic bars become brighter cyan.
-        std::copy(std::begin(command.color), std::end(command.color),
-                  std::begin(bar.color));
-        bar.color[0] *= 0.18F + 0.72F * static_cast<float>(value);
-        bar.color[1] *= 0.35F + 0.45F * static_cast<float>(value);
-        bar.color[2] *= 1.0F - static_cast<float>(value);
-        bar.x = command.x + static_cast<float>(index) * (bar_width + command.bar_gap);
-        bar.height = std::max(3.0F * output.content_scale,
-                              command.height * static_cast<float>(value));
-        bar.y = command.y + command.height - bar.height;
-        bar.width = bar_width;
-        bar.corner_radius = command.corner_radius;
-        bar.has_clip = command.has_clip;
-        bar.clip_x = command.clip_x;
-        bar.clip_y = command.clip_y;
-        bar.clip_width = command.clip_width;
-        bar.clip_height = command.clip_height;
+      for (const auto& bar : bars) {
         PreparedCommand prepared_bar;
         prepared_bar.command = bar;
         draw_rectangle(prepared_bar);
