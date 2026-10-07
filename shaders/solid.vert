@@ -12,6 +12,13 @@ layout(push_constant) uniform Solid {
 layout(location = 0) out vec2 local_coordinate;
 
 void main() {
+  if (solid.modes.x > 1.5) {
+    vec2 triangle[3] = vec2[](
+        solid.points.xy, solid.points.zw, solid.stop_positions.xy);
+    gl_Position = vec4(triangle[gl_VertexIndex], 0.0, 1.0);
+    local_coordinate = vec2(0.0);
+    return;
+  }
   const vec2 positions[6] = vec2[](
       vec2(0.0, 0.0), vec2(1.0, 0.0), vec2(1.0, 1.0),
       vec2(0.0, 0.0), vec2(1.0, 1.0), vec2(0.0, 1.0));

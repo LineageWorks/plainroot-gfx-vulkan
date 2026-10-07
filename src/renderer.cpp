@@ -1,4 +1,5 @@
 #include "renderer.hpp"
+#include "polygon_mesh.hpp"
 
 #include <dlfcn.h>
 
@@ -719,6 +720,13 @@ bool VulkanRenderer::submit_frame_v2(const lattice_gfx_vulkan_frame_v2& frame,
       scaled.base = command;
       scaled.base.struct_size = sizeof(scaled.base);
       scaled.struct_size = sizeof(scaled);
+      std::vector<double> scaled_polygon;
+      if (source.base.type == LATTICE_RENDER_COMMAND_CONVEX_POLYGON) {
+        scaled_polygon.assign(source.base.spectrum,
+                              source.base.spectrum + source.base.spectrum_count);
+        for (auto& coordinate : scaled_polygon) coordinate *= frame.scale;
+        scaled.base.spectrum = scaled_polygon.data();
+      }
       if (!lattice_render_command_v2_validate(&scaled)) {
         if (error != nullptr) *error = "scaled frame command is outside supported coordinate limits";
         return false;
@@ -741,6 +749,11 @@ bool VulkanRenderer::submit_frame_v2(const lattice_gfx_vulkan_frame_v2& frame,
                                        source.base.spectrum + source.base.spectrum_count);
         std::copy(std::begin(source.uv), std::end(source.uv),
                   std::begin(prepared.image_uv));
+      } else if (source.base.type == LATTICE_RENDER_COMMAND_CONVEX_POLYGON) {
+        prepared.owned_spectrum.assign(source.base.spectrum,
+                                       source.base.spectrum + source.base.spectrum_count);
+        for (auto& coordinate : prepared.owned_spectrum)
+          coordinate *= frame.scale;
       } else if (source.base.type == LATTICE_RENDER_COMMAND_IMAGE) {
         if (runtime_images_.find(source.image_id) == runtime_images_.end()) {
           if (error != nullptr) *error = "frame references an unknown runtime image";
@@ -765,7 +778,8 @@ bool VulkanRenderer::submit_frame_v2(const lattice_gfx_vulkan_frame_v2& frame,
       if (source.base.type <= LATTICE_RENDER_COMMAND_TEXT_LAYOUT ||
           source.base.type == LATTICE_RENDER_COMMAND_ELLIPSE ||
           source.base.type == LATTICE_RENDER_COMMAND_GRADIENT_RECTANGLE ||
-          source.base.type == LATTICE_RENDER_COMMAND_GRADIENT_ELLIPSE)
+          source.base.type == LATTICE_RENDER_COMMAND_GRADIENT_ELLIPSE ||
+          source.base.type == LATTICE_RENDER_COMMAND_CONVEX_POLYGON)
         replacement.push_back(std::move(prepared));
     }
   } catch (...) {
@@ -2605,6 +2619,36 @@ bool VulkanRenderer::render_output(OutputFrame& output, std::string* error) {
       vkCmdDraw(output.command_buffer, 6, 1, 0, 0);
       vkCmdSetScissor(output.command_buffer, 0, 1, &scissor);
     };
+    const auto draw_polygon = [&](const PreparedCommand& prepared) {
+      const auto& command = prepared.command;
+      std::vector<std::array<float, 2>> mesh;
+      if (command.bar_count < 3 ||
+          prepared.owned_spectrum.size() != command.bar_count * 2 ||
+          !detail::triangulate_convex_polygon(
+              prepared.owned_spectrum, 1.0F, output.extent.width,
+              output.extent.height, &mesh))
+        return;
+      vkCmdBindPipeline(output.command_buffer, VK_PIPELINE_BIND_POINT_GRAPHICS,
+                        output.solid_pipeline);
+      if (set_draw_scissor(command.has_clip, command.clip_x, command.clip_y,
+                           command.clip_width, command.clip_height))
+        return;
+      for (std::size_t index = 0; index < mesh.size(); index += 3) {
+        float triangle[32]{};
+        triangle[6] = 2.0F;
+        std::copy(std::begin(command.color), std::end(command.color),
+                  triangle + 16);
+        for (std::uint32_t vertex = 0; vertex < 3; ++vertex) {
+          triangle[8 + vertex * 2] = mesh[index + vertex][0];
+          triangle[9 + vertex * 2] = mesh[index + vertex][1];
+        }
+        vkCmdPushConstants(output.command_buffer, output.solid_pipeline_layout,
+                           VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT,
+                           0, sizeof(triangle), triangle);
+        vkCmdDraw(output.command_buffer, 3, 1, 0, 0);
+      }
+      vkCmdSetScissor(output.command_buffer, 0, 1, &scissor);
+    };
     const auto draw_spectrum_bars = [&](const render::Command& command) {
       if (command.bar_count == 0 || command.spectrum == nullptr ||
           command.spectrum_count < command.bar_count)
@@ -2653,6 +2697,8 @@ bool VulkanRenderer::render_output(OutputFrame& output, std::string* error) {
           continue;
         if (command.type == LATTICE_RENDER_COMMAND_IMAGE) {
           draw_image(prepared);
+        } else if (command.type == LATTICE_RENDER_COMMAND_CONVEX_POLYGON) {
+          if (draw_rectangles) draw_polygon(prepared);
         } else if (command.type == LATTICE_RENDER_COMMAND_RECTANGLE ||
                    command.type == LATTICE_RENDER_COMMAND_ELLIPSE ||
                    command.type == LATTICE_RENDER_COMMAND_GRADIENT_RECTANGLE ||

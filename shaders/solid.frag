@@ -15,7 +15,7 @@ layout(location = 0) out vec4 color;
 
 void main() {
   vec2 radius = solid.radius.xy;
-  if (solid.modes.x > 0.5) {
+  if (solid.modes.x > 0.5 && solid.modes.x < 1.5) {
     vec2 centered = (local_coordinate - vec2(0.5)) * 2.0;
     if (dot(centered, centered) > 1.0) discard;
   } else if (radius.x > 0.0 && radius.y > 0.0) {

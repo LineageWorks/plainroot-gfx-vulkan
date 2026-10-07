@@ -63,3 +63,9 @@ text_tests = executable(
   include_directories: include_directories('src'),
   dependencies: [freetype_dep, harfbuzz_dep, render_dep],
 )
+polygon_mesh_tests = executable(
+  'lattice-gfx-vulkan-polygon-mesh-tests',
+  'tests/polygon_mesh_test.cpp',
+  include_directories: include_directories('src'),
+)
+test('Vulkan convex polygon triangulation', polygon_mesh_tests)

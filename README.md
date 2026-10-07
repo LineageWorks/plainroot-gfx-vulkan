@@ -36,6 +36,10 @@ API:
   straight-alpha RGBA8 resources. Extended image commands draw normalized UV
   rectangles in painter's order; destruction fails while a retained target
   frame still references an image.
+- Extended frame commands support solid fills for convex polygons with 3 to 64
+  vertices. The Vulkan backend triangulates each polygon as a triangle fan;
+  concave polygons and holes are rejected by the renderer-neutral command
+  validator.
 - `lattice-render/text.h` provides reusable CPU shaping, metrics, positioned
   glyphs, UTF-8 clusters, and exact font bytes. The extended text-layout
   command rasterizes those glyph IDs into the Vulkan atlas without reshaping.
