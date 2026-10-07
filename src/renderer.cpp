@@ -2689,9 +2689,19 @@ bool VulkanRenderer::render_output(OutputFrame& output, std::string* error) {
           base_color = &surface_color->second;
         if (output.has_frame_submission && output.submitted_clear_valid)
           base_color = &output.submitted_clear_color;
-        const float base_rect[12] = {
-            -1.0F, -1.0F, 2.0F, 2.0F, (*base_color)[0], (*base_color)[1],
-            (*base_color)[2], (*base_color)[3], 0.0F, 0.0F, 0.0F, 0.0F};
+        float base_rect[32]{};
+        base_rect[0] = -1.0F;
+        base_rect[1] = -1.0F;
+        base_rect[2] = 2.0F;
+        base_rect[3] = 2.0F;
+        base_rect[12] = 0.0F;
+        base_rect[13] = 1.0F;
+        base_rect[14] = 1.0F;
+        base_rect[15] = 1.0F;
+        std::copy(base_color->begin(), base_color->end(), base_rect + 16);
+        for (std::size_t stop = 1; stop < 4; ++stop)
+          std::copy(base_rect + 16, base_rect + 20,
+                    base_rect + 16 + stop * 4);
         vkCmdPushConstants(output.command_buffer, output.solid_pipeline_layout,
                            VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT,
                            0, sizeof(base_rect), base_rect);
