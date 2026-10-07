@@ -627,6 +627,7 @@ bool VulkanRenderer::submit_frame(const lattice_gfx_vulkan_frame_v1& frame,
   }
 
   auto& output = **output_it;
+  const bool output_was_dirty = output.dirty;
   if (output.has_frame_submission) {
     const auto changed = std::max(output.submitted_commands.size(), replacement.size());
     for (std::size_t index = 0; index < changed; ++index) {
@@ -645,6 +646,11 @@ bool VulkanRenderer::submit_frame(const lattice_gfx_vulkan_frame_v1& frame,
   } else {
     mark_full_damage(output);
   }
+  // The caller submits a frame to satisfy its compositor frame callback even
+  // when the prepared commands are visually identical. A clean output would
+  // otherwise skip rendering and never commit the surface, leaving that
+  // callback outstanding and stalling the caller's frame loop.
+  if (!output_was_dirty && !output.dirty) mark_full_damage(output);
   output.submitted_commands.swap(replacement);
   output.content_scale = frame.scale;
   output.submitted_clear_valid = clear_valid;
