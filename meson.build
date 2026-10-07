@@ -76,3 +76,19 @@ solid_shape_tests = executable(
   dependencies: render_dep,
 )
 test('Vulkan solid shape push constants', solid_shape_tests)
+shape_frame_tests = executable(
+  'lattice-gfx-vulkan-shape-frame-tests',
+  'tests/shape_frame_test.cpp',
+  include_directories: include_directories('src'),
+  dependencies: [render_dep, vulkan_dep],
+)
+shape_variations = [
+  'rectangle', 'rounded rectangle', 'ellipse',
+  'linear gradient rectangle', 'radial gradient rectangle',
+  'linear gradient ellipse', 'radial gradient ellipse',
+  'convex triangle', 'convex hexagon', 'spectrum bars',
+]
+foreach index : range(shape_variations.length())
+  test('Vulkan shape frame - ' + shape_variations[index], shape_frame_tests,
+       args: [index.to_string()])
+endforeach
