@@ -73,6 +73,18 @@ meson compile -C builddir
 meson install -C builddir
 ```
 
+Run the renderer tests with:
+
+```sh
+meson test -C builddir --print-errorlogs
+```
+
+The shape-frame rendering test is enabled when Wayland client development
+files, wayland-protocols, wayland-scanner, and a C compiler are available. It
+opens a temporary toplevel and presents every shape variation in a separate
+frame, waiting for a compositor frame callback each time. It is skipped when
+no Wayland session is available.
+
 Meson installs the shared library, public headers, pkg-config metadata, and
 SPIR-V shaders under `share/lattice-gfx-vulkan/shaders`. Consumers should
 depend on `lattice-gfx-vulkan >= 0.1.0` through Meson/pkg-config.

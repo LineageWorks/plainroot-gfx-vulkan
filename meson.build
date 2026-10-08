@@ -16,6 +16,9 @@ vulkan_dep = dependency('vulkan', version: '>= 1.2')
 render_dep = dependency('lattice-render', version: '>= 0.2.0')
 freetype_dep = dependency('freetype2', version: '>= 2.10')
 harfbuzz_dep = dependency('harfbuzz', version: '>= 2.6')
+wayland_client_dep = dependency('wayland-client', version: '>= 1.22', required: false)
+wayland_protocols_dep = dependency('wayland-protocols', version: '>= 1.31', required: false)
+wayland_scanner = find_program('wayland-scanner', required: false)
 glslc = find_program('glslc')
 dl_dep = meson.get_compiler('cpp').find_library('dl', required: false)
 
@@ -92,3 +95,36 @@ foreach index : range(shape_variations.length())
   test('Vulkan shape frame - ' + shape_variations[index], shape_frame_tests,
        args: [index.to_string()])
 endforeach
+
+if add_languages('c', native: false, required: false) and wayland_client_dep.found() and \
+   wayland_protocols_dep.found() and wayland_scanner.found()
+  xdg_shell_xml = files(
+    wayland_protocols_dep.get_variable('pkgdatadir') /
+    'stable/xdg-shell/xdg-shell.xml',
+  )
+  xdg_shell_header = custom_target(
+    'shape-test-xdg-shell-header',
+    input: xdg_shell_xml,
+    output: 'xdg-shell-client-protocol.h',
+    command: [wayland_scanner, 'client-header', '@INPUT@', '@OUTPUT@'],
+  )
+  xdg_shell_code = custom_target(
+    'shape-test-xdg-shell-code',
+    input: xdg_shell_xml,
+    output: 'xdg-shell-protocol.c',
+    command: [wayland_scanner, 'private-code', '@INPUT@', '@OUTPUT@'],
+  )
+  shape_render_tests = executable(
+    'lattice-gfx-vulkan-shape-render-tests',
+    ['tests/render_shape_frames_test.cpp', xdg_shell_header, xdg_shell_code],
+    dependencies: [render_dep, vulkan_dep, wayland_client_dep],
+    link_with: gfx_library,
+  )
+  test(
+    'Vulkan shape frame rendering',
+    shape_render_tests,
+    env: ['LATTICE_GFX_VULKAN_SHADER_DIR=' +
+          join_paths(meson.current_build_dir(), 'shaders')],
+    timeout: 60,
+  )
+endif
