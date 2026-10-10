@@ -171,20 +171,33 @@ bool read_shader(const char* name, std::vector<std::uint32_t>* code,
                 std::string* error) {
   std::vector<std::filesystem::path> candidates;
   if (const char* shader_dir = std::getenv("LATTICE_GFX_VULKAN_SHADER_DIR");
-      shader_dir != nullptr && shader_dir[0] != '\0')
+      shader_dir != nullptr && shader_dir[0] != '\0') {
+    // An explicit shader directory must not silently fall back to another
+    // installation's shader binaries.
     candidates.emplace_back(std::filesystem::path(shader_dir) / name);
-  Dl_info library_info{};
-  if (dladdr(reinterpret_cast<const void*>(&read_shader), &library_info) != 0 &&
-      library_info.dli_fname != nullptr)
-    candidates.push_back(std::filesystem::path(library_info.dli_fname)
-                             .parent_path() / "shaders" / name);
-  std::error_code filesystem_error;
-  const auto executable = std::filesystem::read_symlink(
-      "/proc/self/exe", filesystem_error);
-  if (!filesystem_error) candidates.push_back(executable.parent_path() / "shaders" / name);
-  candidates.push_back(std::filesystem::current_path() / "shaders" / name);
-  candidates.emplace_back(std::filesystem::path(LATTICE_GFX_VULKAN_SHADER_DIR) /
-                          name);
+  } else {
+    Dl_info library_info{};
+    if (dladdr(reinterpret_cast<const void*>(&read_shader), &library_info) != 0 &&
+        library_info.dli_fname != nullptr) {
+      const auto library_dir =
+          std::filesystem::path(library_info.dli_fname).parent_path();
+      candidates.push_back(library_dir / "shaders" / name);
+      // Installed libraries live below the prefix's lib directory, while
+      // shaders live below the same prefix's share directory.
+      candidates.push_back(library_dir.parent_path() / "share" /
+                           "lattice-gfx-vulkan" / "shaders" / name);
+      candidates.push_back(library_dir.parent_path().parent_path() / "share" /
+                           "lattice-gfx-vulkan" / "shaders" / name);
+    }
+    std::error_code filesystem_error;
+    const auto executable = std::filesystem::read_symlink(
+        "/proc/self/exe", filesystem_error);
+    if (!filesystem_error)
+      candidates.push_back(executable.parent_path() / "shaders" / name);
+    candidates.push_back(std::filesystem::current_path() / "shaders" / name);
+    candidates.emplace_back(std::filesystem::path(LATTICE_GFX_VULKAN_SHADER_DIR) /
+                            name);
+  }
   for (const auto& path : candidates) {
     std::ifstream file(path, std::ios::binary | std::ios::ate);
     if (!file) continue;
