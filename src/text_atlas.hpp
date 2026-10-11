@@ -1,7 +1,7 @@
 #pragma once
 
-#include <lattice/render/render.h>
-#include <lattice/render/text.h>
+#include <plainroot/render/render.h>
+#include <plainroot/render/text.h>
 
 #include <array>
 #include <cstdint>
@@ -12,7 +12,7 @@
 #include <unordered_map>
 #include <vector>
 
-namespace lattice::text {
+namespace plainroot::text {
 
 struct TextQuad {
   float x = 0.0F;
@@ -43,7 +43,7 @@ class TextAtlas final {
                  std::string* error);
   bool layout(const render::Command& command,
               std::vector<TextQuad>* quads);
-  bool layout(const lattice_render_text_layout* layout,
+  bool layout(const plainroot_render_text_layout* layout,
               const render::Command& command, float scale,
               std::vector<TextQuad>* quads);
   std::uint64_t generation() const { return generation_; }
@@ -82,4 +82,4 @@ class TextAtlas final {
   std::uint64_t generation_ = 1;
 };
 
-}  // namespace lattice::text
+}  // namespace plainroot::text

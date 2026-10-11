@@ -4,7 +4,7 @@
 #include <cstring>
 #include <vector>
 
-namespace lattice::graphics {
+namespace plainroot::graphics {
 
 namespace {
 
@@ -49,9 +49,9 @@ bool VulkanContext::create_instance(
     return false;
   }
   VkApplicationInfo application{VK_STRUCTURE_TYPE_APPLICATION_INFO};
-  application.pApplicationName = "LatticeDesktop application";
+  application.pApplicationName = "PlainrootDE application";
   application.applicationVersion = VK_MAKE_VERSION(0, 1, 0);
-  application.pEngineName = "lattice";
+  application.pEngineName = "plainroot";
   application.engineVersion = VK_MAKE_VERSION(0, 1, 0);
   application.apiVersion = VK_API_VERSION_1_0;
 
@@ -163,4 +163,4 @@ void VulkanContext::shutdown() {
   queue_family_ = 0;
 }
 
-}  // namespace lattice::graphics
+}  // namespace plainroot::graphics

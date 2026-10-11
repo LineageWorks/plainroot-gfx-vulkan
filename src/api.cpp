@@ -1,4 +1,4 @@
-#include <lattice/gfx/vulkan.h>
+#include <plainroot/gfx/vulkan.h>
 
 #include "renderer.hpp"
 
@@ -20,7 +20,7 @@ void write_error(char *buffer, size_t size, const std::string& error) {
   buffer[count] = '\0';
 }
 
-bool valid_settings(const lattice_gfx_vulkan_settings_v1& settings) {
+bool valid_settings(const plainroot_gfx_vulkan_settings_v1& settings) {
   return settings.struct_size >= sizeof(settings) &&
          std::all_of(std::begin(settings.clear_color),
                      std::end(settings.clear_color), [](float value) {
@@ -30,8 +30,8 @@ bool valid_settings(const lattice_gfx_vulkan_settings_v1& settings) {
          std::isfinite(settings.audio_gain) && settings.audio_gain >= 0.0F;
 }
 
-bool valid_options(const lattice_gfx_vulkan_options_v1 *options,
-                   const lattice_gfx_vulkan_surface_provider_v1 *provider,
+bool valid_options(const plainroot_gfx_vulkan_options_v1 *options,
+                   const plainroot_gfx_vulkan_surface_provider_v1 *provider,
                    std::string *error) {
   if (options == nullptr || provider == nullptr ||
       options->struct_size < sizeof(*options) ||
@@ -87,19 +87,19 @@ bool valid_options(const lattice_gfx_vulkan_options_v1 *options,
 
 }  // namespace
 
-struct lattice_gfx_vulkan_renderer {
-  std::unique_ptr<lattice::graphics::VulkanRenderer> implementation;
+struct plainroot_gfx_vulkan_renderer {
+  std::unique_ptr<plainroot::graphics::VulkanRenderer> implementation;
 };
 
 extern "C" {
 
-uint32_t lattice_gfx_vulkan_abi_version(void) {
-  return LATTICE_GFX_VULKAN_ABI_VERSION;
+uint32_t plainroot_gfx_vulkan_abi_version(void) {
+  return PLAINROOT_GFX_VULKAN_ABI_VERSION;
 }
 
-lattice_gfx_vulkan_renderer *lattice_gfx_vulkan_renderer_create(
-    const lattice_gfx_vulkan_options_v1 *options,
-    const lattice_gfx_vulkan_surface_provider_v1 *surface_provider,
+plainroot_gfx_vulkan_renderer *plainroot_gfx_vulkan_renderer_create(
+    const plainroot_gfx_vulkan_options_v1 *options,
+    const plainroot_gfx_vulkan_surface_provider_v1 *surface_provider,
     char *error_buffer, size_t error_buffer_size) {
   std::string error;
   try {
@@ -111,8 +111,8 @@ lattice_gfx_vulkan_renderer *lattice_gfx_vulkan_renderer_create(
     extensions.reserve(options->instance_extension_count);
     for (size_t index = 0; index < options->instance_extension_count; ++index)
       extensions.emplace_back(options->instance_extensions[index]);
-    auto result = std::make_unique<lattice_gfx_vulkan_renderer>();
-    result->implementation = std::make_unique<lattice::graphics::VulkanRenderer>(
+    auto result = std::make_unique<plainroot_gfx_vulkan_renderer>();
+    result->implementation = std::make_unique<plainroot::graphics::VulkanRenderer>(
         *options, *surface_provider, std::move(extensions));
     return result.release();
   } catch (const std::exception& exception) {
@@ -124,11 +124,11 @@ lattice_gfx_vulkan_renderer *lattice_gfx_vulkan_renderer_create(
   }
 }
 
-void lattice_gfx_vulkan_renderer_destroy(lattice_gfx_vulkan_renderer *renderer) {
+void plainroot_gfx_vulkan_renderer_destroy(plainroot_gfx_vulkan_renderer *renderer) {
   delete renderer;
 }
 
-int lattice_gfx_vulkan_renderer_initialize(lattice_gfx_vulkan_renderer *renderer,
+int plainroot_gfx_vulkan_renderer_initialize(plainroot_gfx_vulkan_renderer *renderer,
                                             char *error_buffer,
                                             size_t error_buffer_size) {
   if (renderer == nullptr || renderer->implementation == nullptr) return 0;
@@ -145,8 +145,8 @@ int lattice_gfx_vulkan_renderer_initialize(lattice_gfx_vulkan_renderer *renderer
   return result ? 1 : 0;
 }
 
-int lattice_gfx_vulkan_renderer_set_audio_level(
-    lattice_gfx_vulkan_renderer *renderer, double level, char *error_buffer,
+int plainroot_gfx_vulkan_renderer_set_audio_level(
+    plainroot_gfx_vulkan_renderer *renderer, double level, char *error_buffer,
     size_t error_buffer_size) {
   if (renderer == nullptr || renderer->implementation == nullptr) return 0;
   std::string error;
@@ -161,9 +161,9 @@ int lattice_gfx_vulkan_renderer_set_audio_level(
   return 0;
 }
 
-int lattice_gfx_vulkan_renderer_set_commands(
-    lattice_gfx_vulkan_renderer *renderer,
-    const lattice_render_command_list *commands, char *error_buffer,
+int plainroot_gfx_vulkan_renderer_set_commands(
+    plainroot_gfx_vulkan_renderer *renderer,
+    const plainroot_render_command_list *commands, char *error_buffer,
     size_t error_buffer_size) {
   if (renderer == nullptr || renderer->implementation == nullptr) return 0;
   std::string error;
@@ -179,9 +179,9 @@ int lattice_gfx_vulkan_renderer_set_commands(
   return 0;
 }
 
-int lattice_gfx_vulkan_renderer_submit_frame(
-    lattice_gfx_vulkan_renderer *renderer,
-    const lattice_gfx_vulkan_frame_v1 *frame, char *error_buffer,
+int plainroot_gfx_vulkan_renderer_submit_frame(
+    plainroot_gfx_vulkan_renderer *renderer,
+    const plainroot_gfx_vulkan_frame_v1 *frame, char *error_buffer,
     size_t error_buffer_size) {
   if (renderer == nullptr || renderer->implementation == nullptr ||
       frame == nullptr || frame->struct_size < sizeof(*frame)) return 0;
@@ -197,9 +197,9 @@ int lattice_gfx_vulkan_renderer_submit_frame(
   return 0;
 }
 
-int lattice_gfx_vulkan_renderer_submit_frame_v2(
-    lattice_gfx_vulkan_renderer *renderer,
-    const lattice_gfx_vulkan_frame_v2 *frame, char *error_buffer,
+int plainroot_gfx_vulkan_renderer_submit_frame_v2(
+    plainroot_gfx_vulkan_renderer *renderer,
+    const plainroot_gfx_vulkan_frame_v2 *frame, char *error_buffer,
     size_t error_buffer_size) {
   if (renderer == nullptr || renderer->implementation == nullptr ||
       frame == nullptr || frame->struct_size < sizeof(*frame)) return 0;
@@ -215,10 +215,10 @@ int lattice_gfx_vulkan_renderer_submit_frame_v2(
   return 0;
 }
 
-int lattice_gfx_vulkan_renderer_create_image(
-    lattice_gfx_vulkan_renderer *renderer,
-    const lattice_gfx_vulkan_image_data_v1 *image,
-    lattice_render_image_id *image_id, char *error_buffer,
+int plainroot_gfx_vulkan_renderer_create_image(
+    plainroot_gfx_vulkan_renderer *renderer,
+    const plainroot_gfx_vulkan_image_data_v1 *image,
+    plainroot_render_image_id *image_id, char *error_buffer,
     size_t error_buffer_size) {
   if (renderer == nullptr || renderer->implementation == nullptr ||
       image == nullptr || image_id == nullptr) return 0;
@@ -235,9 +235,9 @@ int lattice_gfx_vulkan_renderer_create_image(
   return 0;
 }
 
-int lattice_gfx_vulkan_renderer_update_image(
-    lattice_gfx_vulkan_renderer *renderer, lattice_render_image_id image_id,
-    const lattice_gfx_vulkan_image_data_v1 *image, char *error_buffer,
+int plainroot_gfx_vulkan_renderer_update_image(
+    plainroot_gfx_vulkan_renderer *renderer, plainroot_render_image_id image_id,
+    const plainroot_gfx_vulkan_image_data_v1 *image, char *error_buffer,
     size_t error_buffer_size) {
   if (renderer == nullptr || renderer->implementation == nullptr ||
       image == nullptr) return 0;
@@ -254,8 +254,8 @@ int lattice_gfx_vulkan_renderer_update_image(
   return 0;
 }
 
-int lattice_gfx_vulkan_renderer_destroy_image(
-    lattice_gfx_vulkan_renderer *renderer, lattice_render_image_id image_id,
+int plainroot_gfx_vulkan_renderer_destroy_image(
+    plainroot_gfx_vulkan_renderer *renderer, plainroot_render_image_id image_id,
     char *error_buffer, size_t error_buffer_size) {
   if (renderer == nullptr || renderer->implementation == nullptr) return 0;
   std::string error;
@@ -270,7 +270,7 @@ int lattice_gfx_vulkan_renderer_destroy_image(
   return 0;
 }
 
-int lattice_gfx_vulkan_renderer_reconcile(lattice_gfx_vulkan_renderer *renderer,
+int plainroot_gfx_vulkan_renderer_reconcile(plainroot_gfx_vulkan_renderer *renderer,
                                           char *error_buffer,
                                           size_t error_buffer_size) {
   if (renderer == nullptr || renderer->implementation == nullptr) return 0;
@@ -287,16 +287,16 @@ int lattice_gfx_vulkan_renderer_reconcile(lattice_gfx_vulkan_renderer *renderer,
   return result ? 1 : 0;
 }
 
-int lattice_gfx_vulkan_renderer_needs_recreate(
-    const lattice_gfx_vulkan_renderer *renderer) {
+int plainroot_gfx_vulkan_renderer_needs_recreate(
+    const plainroot_gfx_vulkan_renderer *renderer) {
   return renderer != nullptr && renderer->implementation != nullptr &&
                  renderer->implementation->needs_recreate()
              ? 1
              : 0;
 }
 
-int lattice_gfx_vulkan_renderer_render_frame(
-    lattice_gfx_vulkan_renderer *renderer, char *error_buffer,
+int plainroot_gfx_vulkan_renderer_render_frame(
+    plainroot_gfx_vulkan_renderer *renderer, char *error_buffer,
     size_t error_buffer_size) {
   if (renderer == nullptr || renderer->implementation == nullptr) return 0;
   std::string error;
@@ -312,7 +312,7 @@ int lattice_gfx_vulkan_renderer_render_frame(
   return result ? 1 : 0;
 }
 
-void lattice_gfx_vulkan_renderer_shutdown(lattice_gfx_vulkan_renderer *renderer) {
+void plainroot_gfx_vulkan_renderer_shutdown(plainroot_gfx_vulkan_renderer *renderer) {
   if (renderer != nullptr && renderer->implementation != nullptr)
     renderer->implementation->shutdown();
 }

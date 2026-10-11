@@ -15,7 +15,7 @@ bool near(float actual, float expected) {
 int main() {
   std::vector<std::array<float, 2>> mesh;
   const std::vector<double> square = {0, 0, 10, 0, 10, 10, 0, 10};
-  if (!lattice::graphics::detail::triangulate_convex_polygon(
+  if (!plainroot::graphics::detail::triangulate_convex_polygon(
           square, 2.0F, 40, 40, &mesh) || mesh.size() != 6)
     return 1;
   const std::array<std::array<float, 2>, 6> expected = {{
@@ -27,17 +27,17 @@ int main() {
       return 2;
 
   const std::vector<double> triangle = {5, 4, 17, 8, 9, 20};
-  if (!lattice::graphics::detail::triangulate_convex_polygon(
+  if (!plainroot::graphics::detail::triangulate_convex_polygon(
           triangle, 1.0F, 100, 100, &mesh) || mesh.size() != 3)
     return 3;
 
   const std::vector<double> malformed = {0, 0, 1, 1, 2};
-  if (lattice::graphics::detail::triangulate_convex_polygon(
+  if (plainroot::graphics::detail::triangulate_convex_polygon(
           malformed, 1.0F, 100, 100, &mesh))
     return 4;
   const std::vector<double> non_finite = {
       0, 0, std::numeric_limits<double>::infinity(), 0, 1, 1};
-  if (lattice::graphics::detail::triangulate_convex_polygon(
+  if (plainroot::graphics::detail::triangulate_convex_polygon(
           non_finite, 1.0F, 100, 100, &mesh))
     return 5;
   return 0;

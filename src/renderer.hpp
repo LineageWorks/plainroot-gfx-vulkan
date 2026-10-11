@@ -3,7 +3,7 @@
 #include "text_atlas.hpp"
 #include "vulkan_context.hpp"
 
-#include <lattice/gfx/vulkan.h>
+#include <plainroot/gfx/vulkan.h>
 
 #include <vulkan/vulkan.h>
 
@@ -17,7 +17,7 @@
 #include <unordered_map>
 #include <utility>
 
-namespace lattice::graphics {
+namespace plainroot::graphics {
 
 struct RendererImage {
   std::uint32_t width = 0;
@@ -32,11 +32,11 @@ struct RendererSettings {
 };
 
 struct PreparedCommand {
-  lattice_render_command_v1 command{};
+  plainroot_render_command_v1 command{};
   std::vector<text::TextQuad> text_quads;
   std::string owned_text;
   std::vector<double> owned_spectrum;
-  lattice_render_image_id image_id = 0;
+  plainroot_render_image_id image_id = 0;
   float image_uv[4]{0.0F, 0.0F, 1.0F, 1.0F};
 };
 
@@ -52,8 +52,8 @@ struct RenderTarget {
 
 class VulkanRenderer final {
  public:
-  VulkanRenderer(const lattice_gfx_vulkan_options_v1& options,
-                 const lattice_gfx_vulkan_surface_provider_v1& provider,
+  VulkanRenderer(const plainroot_gfx_vulkan_options_v1& options,
+                 const plainroot_gfx_vulkan_surface_provider_v1& provider,
                  std::vector<std::string> instance_extensions);
   VulkanRenderer(const VulkanRenderer&) = delete;
   VulkanRenderer& operator=(const VulkanRenderer&) = delete;
@@ -61,18 +61,18 @@ class VulkanRenderer final {
 
   bool initialize(std::string* error);
   bool update_audio_level(double level, std::string* error);
-  bool update_commands(const lattice_render_command_list* commands,
+  bool update_commands(const plainroot_render_command_list* commands,
                        std::string* error);
-  bool submit_frame(const lattice_gfx_vulkan_frame_v1& frame,
+  bool submit_frame(const plainroot_gfx_vulkan_frame_v1& frame,
                     std::string* error);
-  bool submit_frame_v2(const lattice_gfx_vulkan_frame_v2& frame,
+  bool submit_frame_v2(const plainroot_gfx_vulkan_frame_v2& frame,
                        std::string* error);
-  bool create_image(const lattice_gfx_vulkan_image_data_v1& source,
-                    lattice_render_image_id* image_id, std::string* error);
-  bool update_image(lattice_render_image_id image_id,
-                    const lattice_gfx_vulkan_image_data_v1& source,
+  bool create_image(const plainroot_gfx_vulkan_image_data_v1& source,
+                    plainroot_render_image_id* image_id, std::string* error);
+  bool update_image(plainroot_render_image_id image_id,
+                    const plainroot_gfx_vulkan_image_data_v1& source,
                     std::string* error);
-  bool destroy_image(lattice_render_image_id image_id, std::string* error);
+  bool destroy_image(plainroot_render_image_id image_id, std::string* error);
   bool reconcile(std::string* error);
   bool needs_recreate() const { return needs_recreate_; }
   void shutdown();
@@ -100,11 +100,11 @@ class VulkanRenderer final {
   void destroy_output_frame(OutputFrame& output);
   void fail(std::string* error, const char* operation, VkResult result) const;
 
-  lattice_gfx_vulkan_surface_provider_v1 surface_provider_{};
+  plainroot_gfx_vulkan_surface_provider_v1 surface_provider_{};
   RendererSettings default_settings_{};
   std::map<std::string, RendererSettings> output_settings_;
   std::map<std::uint64_t, RendererImage> images_;
-  std::map<lattice_render_image_id, std::unique_ptr<RuntimeImage>> runtime_images_;
+  std::map<plainroot_render_image_id, std::unique_ptr<RuntimeImage>> runtime_images_;
   std::vector<std::string> font_paths_;
   std::vector<std::string> instance_extension_storage_;
   bool needs_recreate_ = false;
@@ -116,7 +116,7 @@ class VulkanRenderer final {
   std::map<std::uint64_t, std::array<float, 4>> target_clear_colors_;
   std::map<void*, std::array<float, 4>> tagged_target_clear_colors_;
   std::vector<PreparedCommand> scene_commands_;
-  lattice_render_command_list* scene_command_snapshot_ = nullptr;
+  plainroot_render_command_list* scene_command_snapshot_ = nullptr;
   text::TextAtlas text_atlas_;
   VkImage text_atlas_image_ = VK_NULL_HANDLE;
   VkDeviceMemory text_atlas_memory_ = VK_NULL_HANDLE;
@@ -128,4 +128,4 @@ class VulkanRenderer final {
   std::vector<std::unique_ptr<OutputFrame>> outputs_;
 };
 
-}  // namespace lattice::graphics
+}  // namespace plainroot::graphics

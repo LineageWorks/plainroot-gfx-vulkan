@@ -12,7 +12,7 @@
 #include <filesystem>
 #include <limits>
 
-namespace lattice::text {
+namespace plainroot::text {
 
 TextAtlas::TextAtlas()
     : pixels_(static_cast<std::size_t>(width) * height * 4, 0) {
@@ -74,7 +74,7 @@ bool TextAtlas::configure(const std::vector<std::string>& font_paths,
     faces_.push_back({face, hb_font});
   }
   if (faces_.empty()) {
-    // Runtime lattice-render text layouts carry their own exact font bytes.
+    // Runtime plainroot-render text layouts carry their own exact font bytes.
     // Keep renderer initialization independent of machine-installed fonts;
     // legacy string commands report a preparation failure if none are loaded.
     return true;
@@ -271,19 +271,19 @@ bool TextAtlas::layout(const render::Command& command,
   return true;
 }
 
-bool TextAtlas::layout(const lattice_render_text_layout* layout,
+bool TextAtlas::layout(const plainroot_render_text_layout* layout,
                       const render::Command& command, float scale,
                       std::vector<TextQuad>* quads) {
   if (library_ == nullptr || layout == nullptr || quads == nullptr ||
       !std::isfinite(scale) || scale <= 0.0F ||
       !std::isfinite(command.x) || !std::isfinite(command.y))
     return false;
-  lattice_render_text_font_v2 font{};
+  plainroot_render_text_font_v2 font{};
   font.struct_size = sizeof(font);
-  lattice_render_text_metrics_v1 metrics{};
+  plainroot_render_text_metrics_v1 metrics{};
   metrics.struct_size = sizeof(metrics);
-  if (!lattice_render_text_layout_font_v2(layout, &font) ||
-      !lattice_render_text_layout_metrics_v1(layout, &metrics) ||
+  if (!plainroot_render_text_layout_font_v2(layout, &font) ||
+      !plainroot_render_text_layout_metrics_v1(layout, &metrics) ||
       font.data == nullptr || font.data_size == 0 || font.data_size > LONG_MAX ||
       !std::isfinite(metrics.font_size) || metrics.font_size <= 0.0F ||
       metrics.font_size * scale > 4096.0F) return false;
@@ -359,12 +359,12 @@ bool TextAtlas::layout(const lattice_render_text_layout* layout,
   quads->clear();
   const auto pixel_size = static_cast<std::uint32_t>(
       std::max(1.0F, std::round(metrics.font_size * scale)));
-  const auto count = lattice_render_text_layout_glyph_count(layout);
+  const auto count = plainroot_render_text_layout_glyph_count(layout);
   quads->reserve(count);
   for (std::size_t index = 0; index < count; ++index) {
-    lattice_render_text_glyph_v1 glyph{};
+    plainroot_render_text_glyph_v1 glyph{};
     glyph.struct_size = sizeof(glyph);
-    if (!lattice_render_text_layout_glyph_v1(layout, index, &glyph)) {
+    if (!plainroot_render_text_layout_glyph_v1(layout, index, &glyph)) {
       quads->clear();
       return false;
     }
@@ -393,4 +393,4 @@ bool TextAtlas::layout(const lattice_render_text_layout* layout,
   return true;
 }
 
-}  // namespace lattice::text
+}  // namespace plainroot::text

@@ -1,6 +1,6 @@
 #include "shape_test_commands.hpp"
 
-#include <lattice/gfx/vulkan.h>
+#include <plainroot/gfx/vulkan.h>
 #include <wayland-client.h>
 #include <wayland-client-protocol.h>
 #include <vulkan/vulkan_wayland.h>
@@ -101,8 +101,8 @@ struct WaylandWindow {
         nullptr};
     if (xdg_toplevel_add_listener(toplevel, &toplevel_listener, this) != 0)
       return false;
-    xdg_toplevel_set_title(toplevel, "Lattice Vulkan shape frame test");
-    xdg_toplevel_set_app_id(toplevel, "org.lattice.GfxVulkanShapeTest");
+    xdg_toplevel_set_title(toplevel, "PlainrootDE Vulkan shape frame test");
+    xdg_toplevel_set_app_id(toplevel, "org.plainroot.GfxVulkanShapeTest");
     wl_surface_commit(surface);
     if (wl_display_flush(display) < 0) return false;
     pollfd descriptor{wl_display_get_fd(display), POLLIN, 0};
@@ -141,10 +141,10 @@ int target_count(void*, std::size_t* count) {
 }
 
 int get_target(void* data, std::size_t index,
-               lattice_gfx_vulkan_target_v1* target) {
+               plainroot_gfx_vulkan_target_v1* target) {
   if (index != 0 || data == nullptr || target == nullptr) return 0;
   const auto& window = *static_cast<RenderTargetContext*>(data)->window;
-  target->flags = LATTICE_GFX_VULKAN_TARGET_CONFIGURED;
+  target->flags = PLAINROOT_GFX_VULKAN_TARGET_CONFIGURED;
   target->target_id = 1;
   target->target_name = "shape-test";
   target->width = window.width;
@@ -154,7 +154,7 @@ int get_target(void* data, std::size_t index,
 }
 
 int create_surface(void* data, VkInstance instance,
-                   const lattice_gfx_vulkan_target_v1*, VkSurfaceKHR* surface) {
+                   const plainroot_gfx_vulkan_target_v1*, VkSurfaceKHR* surface) {
   if (data == nullptr || surface == nullptr) return 0;
   VkWaylandSurfaceCreateInfoKHR info{};
   info.sType = VK_STRUCTURE_TYPE_WAYLAND_SURFACE_CREATE_INFO_KHR;
@@ -174,7 +174,7 @@ int run_render_test() {
   RenderTargetContext target_context{&window};
   const char* extensions[] = {VK_KHR_SURFACE_EXTENSION_NAME,
                                VK_KHR_WAYLAND_SURFACE_EXTENSION_NAME};
-  lattice_gfx_vulkan_options_v1 options{};
+  plainroot_gfx_vulkan_options_v1 options{};
   options.struct_size = sizeof(options);
   options.default_settings.struct_size = sizeof(options.default_settings);
   options.default_settings.target_name = "shape-test";
@@ -185,7 +185,7 @@ int run_render_test() {
   options.instance_extensions = extensions;
   options.instance_extension_count = 2;
 
-  lattice_gfx_vulkan_surface_provider_v1 provider{};
+  plainroot_gfx_vulkan_surface_provider_v1 provider{};
   provider.struct_size = sizeof(provider);
   provider.user_data = &target_context;
   provider.target_count = target_count;
@@ -193,17 +193,17 @@ int run_render_test() {
   provider.create_surface = create_surface;
 
   std::array<char, 512> error{};
-  auto* renderer = lattice_gfx_vulkan_renderer_create(
+  auto* renderer = plainroot_gfx_vulkan_renderer_create(
       &options, &provider, error.data(), error.size());
   if (renderer == nullptr) {
     std::fprintf(stderr, "unable to create renderer: %s\n", error.data());
     return 1;
   }
   const auto destroy_renderer = [&] {
-    lattice_gfx_vulkan_renderer_destroy(renderer);
+    plainroot_gfx_vulkan_renderer_destroy(renderer);
   };
   error.fill('\0');
-  if (!lattice_gfx_vulkan_renderer_initialize(renderer, error.data(),
+  if (!plainroot_gfx_vulkan_renderer_initialize(renderer, error.data(),
                                                error.size())) {
     std::fprintf(stderr, "unable to initialize Vulkan renderer: %s\n",
                  error.data());
@@ -212,7 +212,7 @@ int run_render_test() {
   }
 
   for (std::size_t variation = 0;
-       variation < lattice::graphics::test::kShapeVariationCount; ++variation) {
+       variation < plainroot::graphics::test::kShapeVariationCount; ++variation) {
     FrameWait frame_wait;
     wl_callback* frame_callback = wl_surface_frame(window.surface);
     if (frame_callback == nullptr) {
@@ -229,33 +229,33 @@ int run_render_test() {
       destroy_renderer();
       return 1;
     }
-    auto* commands = lattice_render_command_list_v2_create();
+    auto* commands = plainroot_render_command_list_v2_create();
     if (commands == nullptr) {
       wl_callback_destroy(frame_callback);
       destroy_renderer();
       return 1;
     }
-    const auto command = lattice::graphics::test::command_for_shape_variation(
+    const auto command = plainroot::graphics::test::command_for_shape_variation(
         variation, static_cast<float>(window.width),
         static_cast<float>(window.height));
-    if (!lattice_render_command_list_v2_emit(commands, &command)) {
-      lattice_render_command_list_v2_destroy(commands);
+    if (!plainroot_render_command_list_v2_emit(commands, &command)) {
+      plainroot_render_command_list_v2_destroy(commands);
       wl_callback_destroy(frame_callback);
       destroy_renderer();
       return 1;
     }
-    lattice_gfx_vulkan_frame_v2 frame{};
+    plainroot_gfx_vulkan_frame_v2 frame{};
     frame.struct_size = sizeof(frame);
     frame.target_id = 1;
     frame.target_generation = 1;
     frame.scale = 1.0F;
     frame.commands = commands;
     error.fill('\0');
-    const bool submitted = lattice_gfx_vulkan_renderer_submit_frame_v2(
+    const bool submitted = plainroot_gfx_vulkan_renderer_submit_frame_v2(
         renderer, &frame, error.data(), error.size());
-    const bool rendered = submitted && lattice_gfx_vulkan_renderer_render_frame(
+    const bool rendered = submitted && plainroot_gfx_vulkan_renderer_render_frame(
                                            renderer, error.data(), error.size());
-    lattice_render_command_list_v2_destroy(commands);
+    plainroot_render_command_list_v2_destroy(commands);
     if (!rendered) {
       std::fprintf(stderr, "shape frame %zu failed to render: %s\n",
                    variation, error.data());
@@ -273,7 +273,7 @@ int run_render_test() {
     wl_callback_destroy(frame_callback);
   }
 
-  lattice_gfx_vulkan_renderer_destroy(renderer);
+  plainroot_gfx_vulkan_renderer_destroy(renderer);
   return 0;
 }
 

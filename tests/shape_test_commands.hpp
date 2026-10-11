@@ -1,19 +1,19 @@
 #pragma once
 
-#include <lattice/render/render.h>
+#include <plainroot/render/render.h>
 
 #include <cstddef>
 #include <cstdint>
 #include <cstdlib>
 
-namespace lattice::graphics::test {
+namespace plainroot::graphics::test {
 
 inline constexpr std::size_t kShapeVariationCount = 10;
 
-inline lattice_render_command_v2 command_for_shape_variation(
+inline plainroot_render_command_v2 command_for_shape_variation(
     std::size_t variation, float width = 1600.0F,
     float height = 1000.0F) {
-  lattice_render_command_v2 command{};
+  plainroot_render_command_v2 command{};
   command.struct_size = sizeof(command);
   command.base.struct_size = sizeof(command.base);
   command.base.x = width * 0.125F;
@@ -36,22 +36,22 @@ inline lattice_render_command_v2 command_for_shape_variation(
                                        0.5, 0.98, 0.08, 0.72, 0.08, 0.25};
   switch (variation) {
     case 0:
-      command.base.type = LATTICE_RENDER_COMMAND_RECTANGLE;
+      command.base.type = PLAINROOT_RENDER_COMMAND_RECTANGLE;
       break;
     case 1:
-      command.base.type = LATTICE_RENDER_COMMAND_RECTANGLE;
+      command.base.type = PLAINROOT_RENDER_COMMAND_RECTANGLE;
       command.base.corner_radius = 100.0F;
       break;
     case 2:
-      command.base.type = LATTICE_RENDER_COMMAND_ELLIPSE;
+      command.base.type = PLAINROOT_RENDER_COMMAND_ELLIPSE;
       break;
     case 3:
     case 4:
     case 5:
     case 6: {
       command.base.type = variation < 5
-                              ? LATTICE_RENDER_COMMAND_GRADIENT_RECTANGLE
-                              : LATTICE_RENDER_COMMAND_GRADIENT_ELLIPSE;
+                              ? PLAINROOT_RENDER_COMMAND_GRADIENT_RECTANGLE
+                              : PLAINROOT_RENDER_COMMAND_GRADIENT_ELLIPSE;
       const bool radial = variation == 4 || variation == 6;
       command.base.bar_channel = radial ? 2U : 1U;
       command.base.bar_count = 2;
@@ -65,7 +65,7 @@ inline lattice_render_command_v2 command_for_shape_variation(
     }
     case 7:
     case 8: {
-      command.base.type = LATTICE_RENDER_COMMAND_CONVEX_POLYGON;
+      command.base.type = PLAINROOT_RENDER_COMMAND_CONVEX_POLYGON;
       command.base.bar_count = variation == 7 ? 3U : 6U;
       command.base.spectrum_count = command.base.bar_count * 2;
       const double* normalized = variation == 7 ? triangle : hexagon;
@@ -80,7 +80,7 @@ inline lattice_render_command_v2 command_for_shape_variation(
       break;
     }
     case 9:
-      command.base.type = LATTICE_RENDER_COMMAND_SPECTRUM_BARS;
+      command.base.type = PLAINROOT_RENDER_COMMAND_SPECTRUM_BARS;
       command.base.x = width * 0.12F;
       command.base.y = height * 0.24F;
       command.base.width = width * 0.76F;
@@ -96,4 +96,4 @@ inline lattice_render_command_v2 command_for_shape_variation(
   return command;
 }
 
-}  // namespace lattice::graphics::test
+}  // namespace plainroot::graphics::test

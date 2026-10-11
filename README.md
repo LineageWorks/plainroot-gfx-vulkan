@@ -1,11 +1,11 @@
-# lattice-gfx-vulkan
+# plainroot-gfx-vulkan
 
-`lattice-gfx-vulkan` is the reusable Vulkan renderer for LatticeDesktop
-applications. It consumes scene commands from `lattice-render` and owns Vulkan
+`plainroot-gfx-vulkan` is the reusable Vulkan renderer for PlainrootDE
+applications. It consumes scene commands from `plainroot-render` and owns Vulkan
 device selection, swapchains, frame scheduling, image and text resources,
 pipelines, and shaders.
 
-The versioned C API is declared in `<lattice/gfx/vulkan.h>`. A host provides
+The versioned C API is declared in `<plainroot/gfx/vulkan.h>`. A host provides
 target enumeration and a callback that creates a `VkSurfaceKHR` for each
 target. This leaves display and window-system ownership with the application;
 the backend itself has no Wayland dependency. Applications pass target
@@ -17,7 +17,7 @@ status and write an error message when the supplied buffer is non-null. The
 renderer must be initialized before setting audio or scene commands and before
 rendering; after `shutdown()` it can be initialized again.
 
-`lattice-render` command lists are backend-neutral. The additive frame API
+`plainroot-render` command lists are backend-neutral. The additive frame API
 submits one target scene atomically and carries an explicit content scale.
 Frame commands use logical units with a top-left origin and positive Y down;
 the scale converts them to physical pixels, while provider target extents stay
@@ -40,7 +40,7 @@ API:
   vertices. The Vulkan backend triangulates each polygon as a triangle fan;
   concave polygons and holes are rejected by the renderer-neutral command
   validator.
-- `lattice-render/text.h` provides reusable CPU shaping, metrics, positioned
+- `plainroot-render/text.h` provides reusable CPU shaping, metrics, positioned
   glyphs, UTF-8 clusters, and exact font bytes. The extended text-layout
   command rasterizes those glyph IDs into the Vulkan atlas without reshaping.
   Paragraph bidi, fallback, wrapping, and caret navigation remain UI policy.
@@ -56,15 +56,15 @@ API:
   or owned by the renderer and must remain a stable value while submitted
   commands refer to it.
 
-Before `lattice-toolkit` integrates this API broadly, validate these contracts
+Before `plainroot-toolkit` integrates this API broadly, validate these contracts
 with a small resizable-window consumer and exercise target recreation,
 fractional scales, image updates, and text layout. Keep input, accessibility,
 and paragraph layout policy in their appropriate shared layers.
-`lattice-wayland` remains the owner of surfaces, input, output scale, and
-native lifecycle; `lattice-toolkit` will coordinate those services with UI and
+`plainroot-wayland` remains the owner of surfaces, input, output scale, and
+native lifecycle; `plainroot-toolkit` will coordinate those services with UI and
 rendering.
 
-Build and install after `lattice-render`:
+Build and install after `plainroot-render`:
 
 ```sh
 meson setup builddir --pkg-config-path=/usr/local/lib/pkgconfig \
@@ -86,11 +86,11 @@ frame, waiting for a compositor frame callback each time. It is skipped when
 no Wayland session is available.
 
 Meson installs the shared library, public headers, pkg-config metadata, and
-SPIR-V shaders under `share/lattice-gfx-vulkan/shaders`. Consumers should
-depend on `lattice-gfx-vulkan >= 0.1.0` through Meson/pkg-config.
+SPIR-V shaders under `share/plainroot-gfx-vulkan/shaders`. Consumers should
+depend on `plainroot-gfx-vulkan >= 0.1.0` through Meson/pkg-config.
 
 For development runs that use an uninstalled renderer build, set
-`LATTICE_GFX_VULKAN_SHADER_DIR` to that build's `shaders` directory. This
+`PLAINROOT_GFX_VULKAN_SHADER_DIR` to that build's `shaders` directory. This
 overrides the installed shader path so shader edits can be checked without
 installing the library or shader files.
 

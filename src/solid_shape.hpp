@@ -1,6 +1,6 @@
 #pragma once
 
-#include <lattice/render/render.h>
+#include <plainroot/render/render.h>
 
 #include <algorithm>
 #include <array>
@@ -8,12 +8,12 @@
 #include <cstdint>
 #include <vector>
 
-namespace lattice::graphics::detail {
+namespace plainroot::graphics::detail {
 
 using SolidShapePushConstants = std::array<float, 32>;
 
 inline SolidShapePushConstants make_solid_shape_push_constants(
-    const lattice_render_command_v1& command,
+    const plainroot_render_command_v1& command,
     const std::vector<double>& gradient_stops, const float gradient_points[4],
     std::uint32_t target_width, std::uint32_t target_height) {
   SolidShapePushConstants values{};
@@ -25,11 +25,11 @@ inline SolidShapePushConstants make_solid_shape_push_constants(
       0.5F * std::min(command.width, command.height));
   values[4] = command.width > 0.0F ? radius / command.width : 0.0F;
   values[5] = command.height > 0.0F ? radius / command.height : 0.0F;
-  values[6] = command.type == LATTICE_RENDER_COMMAND_ELLIPSE ||
-                      command.type == LATTICE_RENDER_COMMAND_GRADIENT_ELLIPSE
+  values[6] = command.type == PLAINROOT_RENDER_COMMAND_ELLIPSE ||
+                      command.type == PLAINROOT_RENDER_COMMAND_GRADIENT_ELLIPSE
                   ? 1.0F : 0.0F;
-  values[7] = command.type == LATTICE_RENDER_COMMAND_GRADIENT_RECTANGLE ||
-                      command.type == LATTICE_RENDER_COMMAND_GRADIENT_ELLIPSE
+  values[7] = command.type == PLAINROOT_RENDER_COMMAND_GRADIENT_RECTANGLE ||
+                      command.type == PLAINROOT_RENDER_COMMAND_GRADIENT_ELLIPSE
                   ? static_cast<float>(command.bar_channel) : 0.0F;
   std::copy(gradient_points, gradient_points + 4, values.begin() + 8);
   for (std::uint32_t stop = 0; stop < 4; ++stop) {
@@ -58,9 +58,9 @@ inline SolidShapePushConstants make_solid_shape_push_constants(
 }
 
 inline bool make_spectrum_bar_commands(
-    const lattice_render_command_v1& command, float content_scale,
-    std::vector<lattice_render_command_v1>* bars) {
-  if (bars == nullptr || command.type != LATTICE_RENDER_COMMAND_SPECTRUM_BARS ||
+    const plainroot_render_command_v1& command, float content_scale,
+    std::vector<plainroot_render_command_v1>* bars) {
+  if (bars == nullptr || command.type != PLAINROOT_RENDER_COMMAND_SPECTRUM_BARS ||
       command.bar_count == 0 || command.spectrum == nullptr ||
       command.spectrum_count < command.bar_count ||
       !std::isfinite(content_scale) || content_scale <= 0.0F)
@@ -70,12 +70,12 @@ inline bool make_spectrum_bar_commands(
   const float bar_width = usable_width / static_cast<float>(command.bar_count);
   if (!std::isfinite(bar_width) || bar_width <= 0.0F) return false;
 
-  std::vector<lattice_render_command_v1> replacement;
+  std::vector<plainroot_render_command_v1> replacement;
   replacement.reserve(command.bar_count);
   for (std::uint32_t index = 0; index < command.bar_count; ++index) {
     const double value = std::clamp(command.spectrum[index], 0.0, 1.0);
     auto bar = command;
-    bar.type = LATTICE_RENDER_COMMAND_RECTANGLE;
+    bar.type = PLAINROOT_RENDER_COMMAND_RECTANGLE;
     bar.bar_count = 0;
     bar.spectrum = nullptr;
     bar.spectrum_count = 0;
@@ -95,4 +95,4 @@ inline bool make_spectrum_bar_commands(
   return true;
 }
 
-}  // namespace lattice::graphics::detail
+}  // namespace plainroot::graphics::detail

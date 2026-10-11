@@ -10,8 +10,8 @@ bool near(float actual, float expected) {
   return std::abs(actual - expected) < 0.0001F;
 }
 
-lattice_render_command_v1 command_for(uint32_t type) {
-  lattice_render_command_v1 command{};
+plainroot_render_command_v1 command_for(uint32_t type) {
+  plainroot_render_command_v1 command{};
   command.struct_size = sizeof(command);
   command.type = type;
   command.x = 10.0F;
@@ -26,7 +26,7 @@ lattice_render_command_v1 command_for(uint32_t type) {
   return command;
 }
 
-bool color_is(const lattice::graphics::detail::SolidShapePushConstants& push) {
+bool color_is(const plainroot::graphics::detail::SolidShapePushConstants& push) {
   return near(push[16], 0.1F) && near(push[17], 0.2F) &&
          near(push[18], 0.3F) && near(push[19], 0.4F);
 }
@@ -36,8 +36,8 @@ bool color_is(const lattice::graphics::detail::SolidShapePushConstants& push) {
 int main() {
   const float no_gradient[4] = {};
   const std::vector<double> no_stops;
-  auto rectangle = command_for(LATTICE_RENDER_COMMAND_RECTANGLE);
-  auto push = lattice::graphics::detail::make_solid_shape_push_constants(
+  auto rectangle = command_for(PLAINROOT_RENDER_COMMAND_RECTANGLE);
+  auto push = plainroot::graphics::detail::make_solid_shape_push_constants(
       rectangle, no_stops, no_gradient, 100, 200);
   if (!near(push[0], -0.8F) || !near(push[1], -0.8F) ||
       !near(push[2], 0.6F) || !near(push[3], 0.4F) ||
@@ -45,8 +45,8 @@ int main() {
       !near(push[6], 0.0F) || !near(push[7], 0.0F) || !color_is(push))
     return 1;
 
-  auto ellipse = command_for(LATTICE_RENDER_COMMAND_ELLIPSE);
-  push = lattice::graphics::detail::make_solid_shape_push_constants(
+  auto ellipse = command_for(PLAINROOT_RENDER_COMMAND_ELLIPSE);
+  push = plainroot::graphics::detail::make_solid_shape_push_constants(
       ellipse, no_stops, no_gradient, 100, 200);
   if (!near(push[6], 1.0F) || !near(push[7], 0.0F) || !color_is(push))
     return 2;
@@ -57,10 +57,10 @@ int main() {
       0.0, 1.0, 0.0, 0.0, 1.0,
       1.0, 0.0, 0.0, 1.0, 0.5};
   auto gradient_rectangle =
-      command_for(LATTICE_RENDER_COMMAND_GRADIENT_RECTANGLE);
+      command_for(PLAINROOT_RENDER_COMMAND_GRADIENT_RECTANGLE);
   gradient_rectangle.bar_channel = 1;
   gradient_rectangle.bar_count = 2;
-  push = lattice::graphics::detail::make_solid_shape_push_constants(
+  push = plainroot::graphics::detail::make_solid_shape_push_constants(
       gradient_rectangle, stops, linear_points, 100, 200);
   if (!near(push[6], 0.0F) || !near(push[7], 1.0F) ||
       !near(push[8], 0.1F) || !near(push[11], 0.8F) ||
@@ -71,10 +71,10 @@ int main() {
     return 3;
 
   auto gradient_ellipse =
-      command_for(LATTICE_RENDER_COMMAND_GRADIENT_ELLIPSE);
+      command_for(PLAINROOT_RENDER_COMMAND_GRADIENT_ELLIPSE);
   gradient_ellipse.bar_channel = 2;
   gradient_ellipse.bar_count = 2;
-  push = lattice::graphics::detail::make_solid_shape_push_constants(
+  push = plainroot::graphics::detail::make_solid_shape_push_constants(
       gradient_ellipse, stops, radial_points, 100, 200);
   if (!near(push[6], 1.0F) || !near(push[7], 2.0F) ||
       !near(push[8], 0.5F) || !near(push[10], 0.75F) ||
@@ -82,7 +82,7 @@ int main() {
     return 4;
 
   const double levels[] = {0.0, 0.5, 1.0};
-  auto spectrum = command_for(LATTICE_RENDER_COMMAND_SPECTRUM_BARS);
+  auto spectrum = command_for(PLAINROOT_RENDER_COMMAND_SPECTRUM_BARS);
   spectrum.x = 5.0F;
   spectrum.y = 10.0F;
   spectrum.width = 100.0F;
@@ -91,15 +91,15 @@ int main() {
   spectrum.bar_gap = 5.0F;
   spectrum.spectrum = levels;
   spectrum.spectrum_count = 3;
-  std::vector<lattice_render_command_v1> bars;
-  if (!lattice::graphics::detail::make_spectrum_bar_commands(
+  std::vector<plainroot_render_command_v1> bars;
+  if (!plainroot::graphics::detail::make_spectrum_bar_commands(
           spectrum, 2.0F, &bars) || bars.size() != 3)
     return 5;
   if (!near(bars[0].x, 5.0F) || !near(bars[1].x, 40.0F) ||
       !near(bars[2].x, 75.0F) || !near(bars[0].height, 6.0F) ||
       !near(bars[1].height, 10.0F) || !near(bars[2].height, 20.0F) ||
       !near(bars[0].y, 24.0F) || !near(bars[1].y, 20.0F) ||
-      !near(bars[2].y, 10.0F) || bars[0].type != LATTICE_RENDER_COMMAND_RECTANGLE ||
+      !near(bars[2].y, 10.0F) || bars[0].type != PLAINROOT_RENDER_COMMAND_RECTANGLE ||
       !near(bars[0].color[0], 0.018F) || !near(bars[2].color[0], 0.09F))
     return 6;
   return 0;

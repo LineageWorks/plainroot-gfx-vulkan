@@ -7,7 +7,7 @@
 #include <string>
 #include <vector>
 
-namespace lattice::graphics {
+namespace plainroot::graphics {
 
 // Owns the Vulkan instance, selected physical device, logical device, queue,
 // and command pool shared by the renderer's output targets and render passes.
@@ -43,4 +43,4 @@ class VulkanContext final {
   VkCommandPool command_pool_ = VK_NULL_HANDLE;
 };
 
-}  // namespace lattice::graphics
+}  // namespace plainroot::graphics

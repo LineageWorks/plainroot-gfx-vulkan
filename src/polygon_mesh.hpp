@@ -5,7 +5,7 @@
 #include <cstdint>
 #include <vector>
 
-namespace lattice::graphics::detail {
+namespace plainroot::graphics::detail {
 
 inline bool triangulate_convex_polygon(const std::vector<double>& points,
                                        float scale, std::uint32_t width,
@@ -36,4 +36,4 @@ inline bool triangulate_convex_polygon(const std::vector<double>& points,
   return true;
 }
 
-}  // namespace lattice::graphics::detail
+}  // namespace plainroot::graphics::detail

@@ -17,7 +17,7 @@
 #include <sstream>
 #include <string_view>
 
-namespace lattice::graphics {
+namespace plainroot::graphics {
 
 struct DamageRegion {
   bool valid = false;
@@ -107,7 +107,7 @@ struct VulkanRenderer::OutputFrame {
 
 namespace {
 
-std::atomic<lattice_render_image_id> next_runtime_image_id{1};
+std::atomic<plainroot_render_image_id> next_runtime_image_id{1};
 
 const char* result_name(VkResult result) {
   switch (result) {
@@ -170,7 +170,7 @@ VkCompositeAlphaFlagBitsKHR choose_composite_alpha(
 bool read_shader(const char* name, std::vector<std::uint32_t>* code,
                 std::string* error) {
   std::vector<std::filesystem::path> candidates;
-  if (const char* shader_dir = std::getenv("LATTICE_GFX_VULKAN_SHADER_DIR");
+  if (const char* shader_dir = std::getenv("PLAINROOT_GFX_VULKAN_SHADER_DIR");
       shader_dir != nullptr && shader_dir[0] != '\0') {
     // An explicit shader directory must not silently fall back to another
     // installation's shader binaries.
@@ -185,9 +185,9 @@ bool read_shader(const char* name, std::vector<std::uint32_t>* code,
       // Installed libraries live below the prefix's lib directory, while
       // shaders live below the same prefix's share directory.
       candidates.push_back(library_dir.parent_path() / "share" /
-                           "lattice-gfx-vulkan" / "shaders" / name);
+                           "plainroot-gfx-vulkan" / "shaders" / name);
       candidates.push_back(library_dir.parent_path().parent_path() / "share" /
-                           "lattice-gfx-vulkan" / "shaders" / name);
+                           "plainroot-gfx-vulkan" / "shaders" / name);
     }
     std::error_code filesystem_error;
     const auto executable = std::filesystem::read_symlink(
@@ -195,7 +195,7 @@ bool read_shader(const char* name, std::vector<std::uint32_t>* code,
     if (!filesystem_error)
       candidates.push_back(executable.parent_path() / "shaders" / name);
     candidates.push_back(std::filesystem::current_path() / "shaders" / name);
-    candidates.emplace_back(std::filesystem::path(LATTICE_GFX_VULKAN_SHADER_DIR) /
+    candidates.emplace_back(std::filesystem::path(PLAINROOT_GFX_VULKAN_SHADER_DIR) /
                             name);
   }
   for (const auto& path : candidates) {
@@ -213,8 +213,8 @@ bool read_shader(const char* name, std::vector<std::uint32_t>* code,
   return false;
 }
 
-bool render_command_equal(const lattice_render_command_v1& left,
-                          const lattice_render_command_v1& right) {
+bool render_command_equal(const plainroot_render_command_v1& left,
+                          const plainroot_render_command_v1& right) {
   const std::string_view left_text = left.text != nullptr ? left.text : "";
   const std::string_view right_text = right.text != nullptr ? right.text : "";
   return left.type == right.type && left.target_id == right.target_id &&
@@ -257,17 +257,17 @@ bool prepared_command_equal(const PreparedCommand& left,
   return true;
 }
 
-bool render_commands_equal(const lattice_render_command_list* left,
-                           const lattice_render_command_list* right) {
-  const size_t left_count = lattice_render_command_list_count(left);
-  if (left_count != lattice_render_command_list_count(right)) return false;
+bool render_commands_equal(const plainroot_render_command_list* left,
+                           const plainroot_render_command_list* right) {
+  const size_t left_count = plainroot_render_command_list_count(left);
+  if (left_count != plainroot_render_command_list_count(right)) return false;
   for (size_t index = 0; index < left_count; ++index) {
-    lattice_render_command_v1 left_command{};
-    lattice_render_command_v1 right_command{};
+    plainroot_render_command_v1 left_command{};
+    plainroot_render_command_v1 right_command{};
     left_command.struct_size = sizeof(left_command);
     right_command.struct_size = sizeof(right_command);
-    if (!lattice_render_command_list_get(left, index, &left_command) ||
-        !lattice_render_command_list_get(right, index, &right_command) ||
+    if (!plainroot_render_command_list_get(left, index, &left_command) ||
+        !plainroot_render_command_list_get(right, index, &right_command) ||
         !render_command_equal(left_command, right_command))
       return false;
   }
@@ -327,7 +327,7 @@ DamageRegion quantized_clip(const Output& output, float x, float y,
 }
 
 template <typename Output>
-bool command_targets_output(const lattice_render_command_v1& command,
+bool command_targets_output(const plainroot_render_command_v1& command,
                             const Output& output) {
   if (command.user_tag != nullptr)
     return output.user_tag == command.user_tag;
@@ -336,10 +336,10 @@ bool command_targets_output(const lattice_render_command_v1& command,
 }
 
 template <typename Output>
-void mark_command_damage(const lattice_render_command_v1& command,
+void mark_command_damage(const plainroot_render_command_v1& command,
                          const std::vector<text::TextQuad>* text_quads,
                          Output& output) {
-  if (command.type == LATTICE_RENDER_COMMAND_CLEAR_COLOR) {
+  if (command.type == PLAINROOT_RENDER_COMMAND_CLEAR_COLOR) {
     if (output.transparent_target) return;
     if (command.user_tag != nullptr) {
       if (output.user_tag == command.user_tag) mark_full_damage(output);
@@ -350,7 +350,7 @@ void mark_command_damage(const lattice_render_command_v1& command,
     return;
   }
   if (!command_targets_output(command, output)) return;
-  if (command.type == LATTICE_RENDER_COMMAND_TEXT) {
+  if (command.type == PLAINROOT_RENDER_COMMAND_TEXT) {
     if (text_quads == nullptr) {
       mark_full_damage(output);
       return;
@@ -378,7 +378,7 @@ void mark_command_damage(const lattice_render_command_v1& command,
   float top = command.y;
   float right = command.x + command.width;
   float bottom = command.y + command.height;
-  if (command.type == LATTICE_RENDER_COMMAND_SPECTRUM_BARS) {
+  if (command.type == PLAINROOT_RENDER_COMMAND_SPECTRUM_BARS) {
     // The minimum bar height is three logical units for target frames and
     // three pixels for the legacy pixel-space scene.
     const float minimum = 3.0F * output.content_scale;
@@ -399,8 +399,8 @@ void mark_command_damage(const lattice_render_command_v1& command,
 }  // namespace
 
 VulkanRenderer::VulkanRenderer(
-    const lattice_gfx_vulkan_options_v1& options,
-    const lattice_gfx_vulkan_surface_provider_v1& provider,
+    const plainroot_gfx_vulkan_options_v1& options,
+    const plainroot_gfx_vulkan_surface_provider_v1& provider,
     std::vector<std::string> instance_extensions)
     : surface_provider_(provider),
       instance_extension_storage_(std::move(instance_extensions)) {
@@ -429,12 +429,12 @@ VulkanRenderer::VulkanRenderer(
   }
   for (size_t index = 0; index < options.font_count; ++index)
     font_paths_.emplace_back(options.font_paths[index]);
-  scene_command_snapshot_ = lattice_render_command_list_create();
+  scene_command_snapshot_ = plainroot_render_command_list_create();
 }
 
 VulkanRenderer::~VulkanRenderer() {
   shutdown();
-  lattice_render_command_list_destroy(scene_command_snapshot_);
+  plainroot_render_command_list_destroy(scene_command_snapshot_);
 }
 
 bool VulkanRenderer::update_audio_level(double level, std::string* error) {
@@ -449,7 +449,7 @@ bool VulkanRenderer::update_audio_level(double level, std::string* error) {
 }
 
 bool VulkanRenderer::update_commands(
-    const lattice_render_command_list* commands, std::string* error) {
+    const plainroot_render_command_list* commands, std::string* error) {
   if (!ready_ || scene_command_snapshot_ == nullptr || commands == nullptr) {
     if (error != nullptr) *error = "commands require a ready renderer and a non-null list";
     return false;
@@ -460,8 +460,8 @@ bool VulkanRenderer::update_commands(
   if (!has_target_overrides &&
       render_commands_equal(scene_command_snapshot_, commands)) return true;
 
-  lattice_render_command_list* replacement =
-      lattice_render_command_list_create();
+  plainroot_render_command_list* replacement =
+      plainroot_render_command_list_create();
   if (replacement == nullptr) {
     if (error != nullptr) *error = "unable to allocate command snapshot";
     return false;
@@ -472,36 +472,36 @@ bool VulkanRenderer::update_commands(
   bool clear_color_valid = false;
   std::array<float, 4> clear_color{0.0F, 0.0F, 0.0F, 1.0F};
   const size_t snapshot_count =
-      lattice_render_command_list_count(commands);
+      plainroot_render_command_list_count(commands);
   for (size_t index = 0; index < snapshot_count; ++index) {
-    lattice_render_command_v1 command{};
+    plainroot_render_command_v1 command{};
     command.struct_size = sizeof(command);
-    if (!lattice_render_command_list_get(commands, index, &command) ||
-        !lattice_render_command_list_emit(replacement, &command)) {
-      lattice_render_command_list_destroy(replacement);
+    if (!plainroot_render_command_list_get(commands, index, &command) ||
+        !plainroot_render_command_list_emit(replacement, &command)) {
+      plainroot_render_command_list_destroy(replacement);
       if (error != nullptr) *error = "unable to copy render commands";
       return false;
     }
   }
   const size_t copied_count =
-      lattice_render_command_list_count(replacement);
+      plainroot_render_command_list_count(replacement);
   for (size_t index = 0; index < copied_count; ++index) {
-    lattice_render_command_v1 command{};
+    plainroot_render_command_v1 command{};
     command.struct_size = sizeof(command);
-    if (!lattice_render_command_list_get(replacement, index, &command))
+    if (!plainroot_render_command_list_get(replacement, index, &command))
       continue;
     PreparedCommand prepared;
     prepared.command = command;
-    if (command.type == LATTICE_RENDER_COMMAND_TEXT) {
+    if (command.type == PLAINROOT_RENDER_COMMAND_TEXT) {
       if (!text_atlas_.layout(command, &prepared.text_quads)) {
-        lattice_render_command_list_destroy(replacement);
+        plainroot_render_command_list_destroy(replacement);
         if (error != nullptr) *error = "unable to prepare text command; glyph atlas capacity may be exhausted";
         return false;
       }
     }
     std::array<float, 4> color{};
     std::copy(std::begin(command.color), std::end(command.color), color.begin());
-    if (command.type == LATTICE_RENDER_COMMAND_CLEAR_COLOR) {
+    if (command.type == PLAINROOT_RENDER_COMMAND_CLEAR_COLOR) {
       if (command.user_tag != nullptr) {
         surface_colors[command.user_tag] = color;
       } else if (command.target_id == 0) {
@@ -513,10 +513,10 @@ bool VulkanRenderer::update_commands(
       prepared_commands.push_back(std::move(prepared));
       continue;
     }
-    if (command.type != LATTICE_RENDER_COMMAND_RECTANGLE &&
-        command.type != LATTICE_RENDER_COMMAND_ELLIPSE &&
-        command.type != LATTICE_RENDER_COMMAND_TEXT &&
-        command.type != LATTICE_RENDER_COMMAND_SPECTRUM_BARS)
+    if (command.type != PLAINROOT_RENDER_COMMAND_RECTANGLE &&
+        command.type != PLAINROOT_RENDER_COMMAND_ELLIPSE &&
+        command.type != PLAINROOT_RENDER_COMMAND_TEXT &&
+        command.type != PLAINROOT_RENDER_COMMAND_SPECTRUM_BARS)
       continue;
     prepared_commands.push_back(std::move(prepared));
   }
@@ -547,7 +547,7 @@ bool VulkanRenderer::update_commands(
     }
   }
 
-  lattice_render_command_list_destroy(scene_command_snapshot_);
+  plainroot_render_command_list_destroy(scene_command_snapshot_);
   scene_command_snapshot_ = replacement;
   scene_commands_.swap(prepared_commands);
   target_clear_colors_.swap(output_colors);
@@ -557,7 +557,7 @@ bool VulkanRenderer::update_commands(
   return true;
 }
 
-bool VulkanRenderer::submit_frame(const lattice_gfx_vulkan_frame_v1& frame,
+bool VulkanRenderer::submit_frame(const plainroot_gfx_vulkan_frame_v1& frame,
                                   std::string* error) {
   if (!ready_ || frame.commands == nullptr || frame.target_id == 0 ||
       !std::isfinite(frame.scale) || frame.scale <= 0.0F) {
@@ -579,13 +579,13 @@ bool VulkanRenderer::submit_frame(const lattice_gfx_vulkan_frame_v1& frame,
   std::vector<PreparedCommand> replacement;
   bool clear_valid = false;
   std::array<float, 4> clear_color{0.0F, 0.0F, 0.0F, 1.0F};
-  const auto count = lattice_render_command_list_count(frame.commands);
+  const auto count = plainroot_render_command_list_count(frame.commands);
   try {
     replacement.reserve(count);
     for (size_t index = 0; index < count; ++index) {
-      lattice_render_command_v1 command{};
+      plainroot_render_command_v1 command{};
       command.struct_size = sizeof(command);
-      if (!lattice_render_command_list_get(frame.commands, index, &command)) {
+      if (!plainroot_render_command_list_get(frame.commands, index, &command)) {
         if (error != nullptr) *error = "unable to read frame command";
         return false;
       }
@@ -610,33 +610,33 @@ bool VulkanRenderer::submit_frame(const lattice_gfx_vulkan_frame_v1& frame,
         command.clip_height *= frame.scale;
       }
       command.struct_size = sizeof(command);
-      if (!lattice_render_command_validate_v1(&command)) {
+      if (!plainroot_render_command_validate_v1(&command)) {
         if (error != nullptr) *error = "scaled frame command is outside supported coordinate limits";
         return false;
       }
       PreparedCommand prepared;
       prepared.command = command;
-      if (command.type == LATTICE_RENDER_COMMAND_TEXT)
+      if (command.type == PLAINROOT_RENDER_COMMAND_TEXT)
         prepared.owned_text = command.text;
-      if (command.type == LATTICE_RENDER_COMMAND_SPECTRUM_BARS)
+      if (command.type == PLAINROOT_RENDER_COMMAND_SPECTRUM_BARS)
         prepared.owned_spectrum.assign(command.spectrum,
                                        command.spectrum + command.spectrum_count);
-      if (command.type == LATTICE_RENDER_COMMAND_TEXT &&
+      if (command.type == PLAINROOT_RENDER_COMMAND_TEXT &&
           !text_atlas_.layout(command, &prepared.text_quads)) {
         if (error != nullptr)
           *error = "unable to prepare submitted text; glyph atlas capacity may be exhausted";
         return false;
       }
-      if (command.type == LATTICE_RENDER_COMMAND_CLEAR_COLOR) {
+      if (command.type == PLAINROOT_RENDER_COMMAND_CLEAR_COLOR) {
         std::copy(std::begin(command.color), std::end(command.color),
                   clear_color.begin());
         clear_valid = true;
       }
-      if (command.type == LATTICE_RENDER_COMMAND_CLEAR_COLOR ||
-          command.type == LATTICE_RENDER_COMMAND_RECTANGLE ||
-          command.type == LATTICE_RENDER_COMMAND_ELLIPSE ||
-          command.type == LATTICE_RENDER_COMMAND_TEXT ||
-          command.type == LATTICE_RENDER_COMMAND_SPECTRUM_BARS)
+      if (command.type == PLAINROOT_RENDER_COMMAND_CLEAR_COLOR ||
+          command.type == PLAINROOT_RENDER_COMMAND_RECTANGLE ||
+          command.type == PLAINROOT_RENDER_COMMAND_ELLIPSE ||
+          command.type == PLAINROOT_RENDER_COMMAND_TEXT ||
+          command.type == PLAINROOT_RENDER_COMMAND_SPECTRUM_BARS)
         replacement.push_back(std::move(prepared));
     }
   } catch (...) {
@@ -677,7 +677,7 @@ bool VulkanRenderer::submit_frame(const lattice_gfx_vulkan_frame_v1& frame,
   return true;
 }
 
-bool VulkanRenderer::submit_frame_v2(const lattice_gfx_vulkan_frame_v2& frame,
+bool VulkanRenderer::submit_frame_v2(const plainroot_gfx_vulkan_frame_v2& frame,
                                      std::string* error) {
   if (!ready_ || frame.commands == nullptr || frame.target_id == 0 ||
       !std::isfinite(frame.scale) || frame.scale <= 0.0F) {
@@ -699,13 +699,13 @@ bool VulkanRenderer::submit_frame_v2(const lattice_gfx_vulkan_frame_v2& frame,
   std::vector<PreparedCommand> replacement;
   bool clear_valid = false;
   std::array<float, 4> clear_color{0.0F, 0.0F, 0.0F, 1.0F};
-  const auto count = lattice_render_command_list_v2_count(frame.commands);
+  const auto count = plainroot_render_command_list_v2_count(frame.commands);
   try {
     replacement.reserve(count);
     for (size_t index = 0; index < count; ++index) {
-      lattice_render_command_v2 source{};
+      plainroot_render_command_v2 source{};
       source.struct_size = sizeof(source);
-      if (!lattice_render_command_list_v2_get(frame.commands, index, &source)) {
+      if (!plainroot_render_command_list_v2_get(frame.commands, index, &source)) {
         if (error != nullptr) *error = "unable to read frame command";
         return false;
       }
@@ -730,45 +730,45 @@ bool VulkanRenderer::submit_frame_v2(const lattice_gfx_vulkan_frame_v2& frame,
         command.clip_width *= frame.scale;
         command.clip_height *= frame.scale;
       }
-      lattice_render_command_v2 scaled = source;
+      plainroot_render_command_v2 scaled = source;
       scaled.base = command;
       scaled.base.struct_size = sizeof(scaled.base);
       scaled.struct_size = sizeof(scaled);
       std::vector<double> scaled_polygon;
-      if (source.base.type == LATTICE_RENDER_COMMAND_CONVEX_POLYGON) {
+      if (source.base.type == PLAINROOT_RENDER_COMMAND_CONVEX_POLYGON) {
         scaled_polygon.assign(source.base.spectrum,
                               source.base.spectrum + source.base.spectrum_count);
         for (auto& coordinate : scaled_polygon) coordinate *= frame.scale;
         scaled.base.spectrum = scaled_polygon.data();
       }
-      if (!lattice_render_command_v2_validate(&scaled)) {
+      if (!plainroot_render_command_v2_validate(&scaled)) {
         if (error != nullptr) *error = "scaled frame command is outside supported coordinate limits";
         return false;
       }
 
       PreparedCommand prepared;
       prepared.command = command;
-      if (source.base.type == LATTICE_RENDER_COMMAND_TEXT) {
+      if (source.base.type == PLAINROOT_RENDER_COMMAND_TEXT) {
         prepared.owned_text = source.base.text;
         if (!text_atlas_.layout(command, &prepared.text_quads)) {
           if (error != nullptr) *error = "unable to prepare text command";
           return false;
         }
-      } else if (source.base.type == LATTICE_RENDER_COMMAND_SPECTRUM_BARS) {
+      } else if (source.base.type == PLAINROOT_RENDER_COMMAND_SPECTRUM_BARS) {
         prepared.owned_spectrum.assign(source.base.spectrum,
                                        source.base.spectrum + source.base.spectrum_count);
-      } else if (source.base.type == LATTICE_RENDER_COMMAND_GRADIENT_RECTANGLE ||
-                 source.base.type == LATTICE_RENDER_COMMAND_GRADIENT_ELLIPSE) {
+      } else if (source.base.type == PLAINROOT_RENDER_COMMAND_GRADIENT_RECTANGLE ||
+                 source.base.type == PLAINROOT_RENDER_COMMAND_GRADIENT_ELLIPSE) {
         prepared.owned_spectrum.assign(source.base.spectrum,
                                        source.base.spectrum + source.base.spectrum_count);
         std::copy(std::begin(source.uv), std::end(source.uv),
                   std::begin(prepared.image_uv));
-      } else if (source.base.type == LATTICE_RENDER_COMMAND_CONVEX_POLYGON) {
+      } else if (source.base.type == PLAINROOT_RENDER_COMMAND_CONVEX_POLYGON) {
         prepared.owned_spectrum.assign(source.base.spectrum,
                                        source.base.spectrum + source.base.spectrum_count);
         for (auto& coordinate : prepared.owned_spectrum)
           coordinate *= frame.scale;
-      } else if (source.base.type == LATTICE_RENDER_COMMAND_IMAGE) {
+      } else if (source.base.type == PLAINROOT_RENDER_COMMAND_IMAGE) {
         if (runtime_images_.find(source.image_id) == runtime_images_.end()) {
           if (error != nullptr) *error = "frame references an unknown runtime image";
           return false;
@@ -776,24 +776,24 @@ bool VulkanRenderer::submit_frame_v2(const lattice_gfx_vulkan_frame_v2& frame,
         prepared.image_id = source.image_id;
         std::copy(std::begin(source.uv), std::end(source.uv),
                   std::begin(prepared.image_uv));
-      } else if (source.base.type == LATTICE_RENDER_COMMAND_TEXT_LAYOUT) {
+      } else if (source.base.type == PLAINROOT_RENDER_COMMAND_TEXT_LAYOUT) {
         if (!text_atlas_.layout(source.layout, command, frame.scale,
                                 &prepared.text_quads)) {
           if (error != nullptr) *error = "unable to prepare supplied text layout";
           return false;
         }
-        prepared.command.type = LATTICE_RENDER_COMMAND_TEXT;
+        prepared.command.type = PLAINROOT_RENDER_COMMAND_TEXT;
         prepared.command.font_size = 0.0F;
-      } else if (source.base.type == LATTICE_RENDER_COMMAND_CLEAR_COLOR) {
+      } else if (source.base.type == PLAINROOT_RENDER_COMMAND_CLEAR_COLOR) {
         std::copy(std::begin(command.color), std::end(command.color),
                   clear_color.begin());
         clear_valid = true;
       }
-      if (source.base.type <= LATTICE_RENDER_COMMAND_TEXT_LAYOUT ||
-          source.base.type == LATTICE_RENDER_COMMAND_ELLIPSE ||
-          source.base.type == LATTICE_RENDER_COMMAND_GRADIENT_RECTANGLE ||
-          source.base.type == LATTICE_RENDER_COMMAND_GRADIENT_ELLIPSE ||
-          source.base.type == LATTICE_RENDER_COMMAND_CONVEX_POLYGON)
+      if (source.base.type <= PLAINROOT_RENDER_COMMAND_TEXT_LAYOUT ||
+          source.base.type == PLAINROOT_RENDER_COMMAND_ELLIPSE ||
+          source.base.type == PLAINROOT_RENDER_COMMAND_GRADIENT_RECTANGLE ||
+          source.base.type == PLAINROOT_RENDER_COMMAND_GRADIENT_ELLIPSE ||
+          source.base.type == PLAINROOT_RENDER_COMMAND_CONVEX_POLYGON)
         replacement.push_back(std::move(prepared));
     }
   } catch (...) {
@@ -839,7 +839,7 @@ bool VulkanRenderer::submit_frame_v2(const lattice_gfx_vulkan_frame_v2& frame,
 }
 
 namespace {
-bool copy_image_data(const lattice_gfx_vulkan_image_data_v1& source,
+bool copy_image_data(const plainroot_gfx_vulkan_image_data_v1& source,
                      RendererImage* destination, std::string* error) {
   if (source.struct_size < sizeof(source) || source.width == 0 ||
       source.height == 0 || source.rgba == nullptr || destination == nullptr ||
@@ -1046,8 +1046,8 @@ bool VulkanRenderer::upload_runtime_image(const RendererImage& source,
 }
 
 bool VulkanRenderer::create_image(
-    const lattice_gfx_vulkan_image_data_v1& source,
-    lattice_render_image_id* image_id, std::string* error) {
+    const plainroot_gfx_vulkan_image_data_v1& source,
+    plainroot_render_image_id* image_id, std::string* error) {
   if (!ready_ || image_id == nullptr) {
     if (error) *error = "an initialized renderer and image output handle are required";
     return false;
@@ -1070,8 +1070,8 @@ bool VulkanRenderer::create_image(
 }
 
 bool VulkanRenderer::update_image(
-    lattice_render_image_id image_id,
-    const lattice_gfx_vulkan_image_data_v1& source, std::string* error) {
+    plainroot_render_image_id image_id,
+    const plainroot_gfx_vulkan_image_data_v1& source, std::string* error) {
   auto found = runtime_images_.find(image_id);
   if (!ready_ || image_id == 0 || found == runtime_images_.end()) {
     if (error) *error = "runtime image handle is unknown or renderer is not initialized";
@@ -1095,7 +1095,7 @@ bool VulkanRenderer::update_image(
   return true;
 }
 
-bool VulkanRenderer::destroy_image(lattice_render_image_id image_id,
+bool VulkanRenderer::destroy_image(plainroot_render_image_id image_id,
                                    std::string* error) {
   if (!ready_ || image_id == 0 || !runtime_images_.contains(image_id)) {
     if (error) *error = "runtime image handle is unknown or renderer is not initialized";
@@ -1148,7 +1148,7 @@ void VulkanRenderer::shutdown() {
   target_clear_colors_.clear();
   tagged_target_clear_colors_.clear();
   if (scene_command_snapshot_ != nullptr)
-    lattice_render_command_list_clear(scene_command_snapshot_);
+    plainroot_render_command_list_clear(scene_command_snapshot_);
   context_.shutdown();
 }
 
@@ -1216,8 +1216,8 @@ bool VulkanRenderer::reconcile(std::string* error) {
             return value.target_id == output->global_name &&
                    value.user_tag == output->user_tag &&
                    value.generation == output->surface_generation &&
-                   (value.flags & LATTICE_GFX_VULKAN_TARGET_CLOSED) == 0 &&
-                   (value.flags & LATTICE_GFX_VULKAN_TARGET_CONFIGURED) != 0;
+                   (value.flags & PLAINROOT_GFX_VULKAN_TARGET_CLOSED) == 0 &&
+                   (value.flags & PLAINROOT_GFX_VULKAN_TARGET_CONFIGURED) != 0;
           });
       if (target != current_targets.end() && output->has_frame_submission) {
         RetainedFrame retained;
@@ -1239,8 +1239,8 @@ bool VulkanRenderer::reconcile(std::string* error) {
         current_targets.begin(), current_targets.end(), [&](const auto& value) {
           return value.target_id == (*it)->global_name &&
                  value.user_tag == (*it)->user_tag &&
-                 (value.flags & LATTICE_GFX_VULKAN_TARGET_CLOSED) == 0 &&
-                 (value.flags & LATTICE_GFX_VULKAN_TARGET_CONFIGURED) != 0 &&
+                 (value.flags & PLAINROOT_GFX_VULKAN_TARGET_CLOSED) == 0 &&
+                 (value.flags & PLAINROOT_GFX_VULKAN_TARGET_CONFIGURED) != 0 &&
                  value.generation == (*it)->surface_generation;
         });
     const bool stale = target == current_targets.end();
@@ -1253,9 +1253,9 @@ bool VulkanRenderer::reconcile(std::string* error) {
   }
 
   for (const auto& target : current_targets) {
-    if ((target.flags & (LATTICE_GFX_VULKAN_TARGET_CLOSED |
-                         LATTICE_GFX_VULKAN_TARGET_CONFIGURED)) !=
-        LATTICE_GFX_VULKAN_TARGET_CONFIGURED)
+    if ((target.flags & (PLAINROOT_GFX_VULKAN_TARGET_CLOSED |
+                         PLAINROOT_GFX_VULKAN_TARGET_CONFIGURED)) !=
+        PLAINROOT_GFX_VULKAN_TARGET_CONFIGURED)
       continue;
     const auto existing = std::find_if(
         outputs_.begin(), outputs_.end(),
@@ -1300,7 +1300,7 @@ bool VulkanRenderer::reconcile(std::string* error) {
 
 bool VulkanRenderer::get_target(std::size_t index, RenderTarget* target) const {
   if (target == nullptr || surface_provider_.get_target == nullptr) return false;
-  lattice_gfx_vulkan_target_v1 source{};
+  plainroot_gfx_vulkan_target_v1 source{};
   source.struct_size = sizeof(source);
   if (!surface_provider_.get_target(surface_provider_.user_data, index, &source) ||
       source.struct_size < sizeof(source))
@@ -1343,9 +1343,9 @@ bool VulkanRenderer::create_surfaces(std::string* error) {
   std::vector<RenderTarget> current_targets;
   if (!targets(&current_targets, error)) return false;
   for (const auto& target : current_targets) {
-    if ((target.flags & (LATTICE_GFX_VULKAN_TARGET_CLOSED |
-                         LATTICE_GFX_VULKAN_TARGET_CONFIGURED)) !=
-        LATTICE_GFX_VULKAN_TARGET_CONFIGURED)
+    if ((target.flags & (PLAINROOT_GFX_VULKAN_TARGET_CLOSED |
+                         PLAINROOT_GFX_VULKAN_TARGET_CONFIGURED)) !=
+        PLAINROOT_GFX_VULKAN_TARGET_CONFIGURED)
       continue;
     if (!create_surface(target, error)) return false;
   }
@@ -1358,7 +1358,7 @@ bool VulkanRenderer::create_surface(const RenderTarget& target,
     if (error != nullptr) *error = "surface provider cannot create Vulkan surfaces";
     return false;
   }
-  lattice_gfx_vulkan_target_v1 target_view{};
+  plainroot_gfx_vulkan_target_v1 target_view{};
   target_view.struct_size = sizeof(target_view);
   target_view.target_id = target.target_id;
   target_view.user_tag = target.user_tag;
@@ -1383,7 +1383,7 @@ bool VulkanRenderer::create_surface(const RenderTarget& target,
   frame->target_height = target.height;
   frame->surface_generation = target.generation;
   frame->transparent_target =
-      (target.flags & LATTICE_GFX_VULKAN_TARGET_TRANSPARENT) != 0;
+      (target.flags & PLAINROOT_GFX_VULKAN_TARGET_TRANSPARENT) != 0;
   frame->surface = surface;
   outputs_.push_back(std::move(frame));
   return true;
@@ -2636,20 +2636,20 @@ bool VulkanRenderer::render_output(OutputFrame& output, std::string* error) {
       for (const auto& prepared : active_commands) {
         const auto& command = prepared.command;
         if (!command_targets_output(command, output) ||
-            command.type == LATTICE_RENDER_COMMAND_CLEAR_COLOR)
+            command.type == PLAINROOT_RENDER_COMMAND_CLEAR_COLOR)
           continue;
-        if (command.type == LATTICE_RENDER_COMMAND_IMAGE) {
+        if (command.type == PLAINROOT_RENDER_COMMAND_IMAGE) {
           draw_image(prepared);
-        } else if (command.type == LATTICE_RENDER_COMMAND_CONVEX_POLYGON) {
+        } else if (command.type == PLAINROOT_RENDER_COMMAND_CONVEX_POLYGON) {
           if (draw_rectangles) draw_polygon(prepared);
-        } else if (command.type == LATTICE_RENDER_COMMAND_RECTANGLE ||
-                   command.type == LATTICE_RENDER_COMMAND_ELLIPSE ||
-                   command.type == LATTICE_RENDER_COMMAND_GRADIENT_RECTANGLE ||
-                   command.type == LATTICE_RENDER_COMMAND_GRADIENT_ELLIPSE) {
+        } else if (command.type == PLAINROOT_RENDER_COMMAND_RECTANGLE ||
+                   command.type == PLAINROOT_RENDER_COMMAND_ELLIPSE ||
+                   command.type == PLAINROOT_RENDER_COMMAND_GRADIENT_RECTANGLE ||
+                   command.type == PLAINROOT_RENDER_COMMAND_GRADIENT_ELLIPSE) {
           if (draw_rectangles) draw_rectangle(prepared);
-        } else if (command.type == LATTICE_RENDER_COMMAND_SPECTRUM_BARS) {
+        } else if (command.type == PLAINROOT_RENDER_COMMAND_SPECTRUM_BARS) {
           if (draw_rectangles) draw_spectrum_bars(command);
-        } else if (command.type == LATTICE_RENDER_COMMAND_TEXT) {
+        } else if (command.type == PLAINROOT_RENDER_COMMAND_TEXT) {
           draw_text_quads(prepared.text_quads);
         }
       }
@@ -2935,4 +2935,4 @@ void VulkanRenderer::destroy_output_frame(OutputFrame& output) {
   output = {};
 }
 
-}  // namespace lattice::graphics
+}  // namespace plainroot::graphics
