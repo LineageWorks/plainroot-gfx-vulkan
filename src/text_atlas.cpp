@@ -173,6 +173,81 @@ bool TextAtlas::ensure_glyph(std::uint32_t size, std::uint32_t face_index,
   return true;
 }
 
+bool TextAtlas::ensure_layout_font(const plainroot_render_text_font_v2& font,
+                                  std::uint32_t* face_index) {
+  if (face_index == nullptr || font.font_id == 0 || font.data == nullptr ||
+      font.data_size == 0 || font.data_size > LONG_MAX)
+    return false;
+  const auto existing = layout_faces_.find(font.font_id);
+  if (existing != layout_faces_.end()) {
+    *face_index = existing->second;
+    return true;
+  }
+  auto bytes = std::make_shared<std::vector<std::uint8_t>>(
+      static_cast<const std::uint8_t*>(font.data),
+      static_cast<const std::uint8_t*>(font.data) + font.data_size);
+  FT_Face face = nullptr;
+  if (FT_New_Memory_Face(static_cast<FT_Library>(library_), bytes->data(),
+                         static_cast<FT_Long>(bytes->size()),
+                         static_cast<FT_Long>(font.face_index), &face) != 0)
+    return false;
+  if (font.variation_count != 0) {
+    FT_MM_Var* mm_var = nullptr;
+    if (FT_Get_MM_Var(face, &mm_var) != 0 || mm_var == nullptr) {
+      FT_Done_Face(face);
+      return false;
+    }
+    std::vector<FT_Fixed> coordinates(mm_var->num_axis);
+    for (FT_UInt axis = 0; axis < mm_var->num_axis; ++axis)
+      coordinates[axis] = mm_var->axis[axis].def;
+    bool valid_variations = true;
+    for (std::size_t index = 0; index < font.variation_count; ++index) {
+      const auto& variation = font.variations[index];
+      FT_UInt axis = 0;
+      while (axis < mm_var->num_axis &&
+             mm_var->axis[axis].tag != variation.axis_tag)
+        ++axis;
+      const double fixed = std::round(
+          static_cast<double>(variation.value) * 65536.0);
+      if (axis == mm_var->num_axis ||
+          fixed < static_cast<double>(std::numeric_limits<FT_Fixed>::min()) ||
+          fixed > static_cast<double>(std::numeric_limits<FT_Fixed>::max())) {
+        valid_variations = false;
+        break;
+      }
+      coordinates[axis] = static_cast<FT_Fixed>(fixed);
+    }
+    if (valid_variations &&
+        FT_Set_Var_Design_Coordinates(face, mm_var->num_axis,
+                                      coordinates.data()) != 0)
+      valid_variations = false;
+    FT_Done_MM_Var(static_cast<FT_Library>(library_), mm_var);
+    if (!valid_variations) {
+      FT_Done_Face(face);
+      return false;
+    }
+  }
+  hb_font_t* hb_font = hb_ft_font_create(face, nullptr);
+  if (hb_font == nullptr) {
+    FT_Done_Face(face);
+    return false;
+  }
+  const auto index = static_cast<std::uint32_t>(faces_.size());
+  try {
+    layout_font_bytes_.push_back(std::move(bytes));
+    faces_.push_back({face, hb_font});
+    layout_faces_.emplace(font.font_id, index);
+  } catch (...) {
+    if (faces_.size() == index) {
+      hb_font_destroy(hb_font);
+      FT_Done_Face(face);
+    }
+    return false;
+  }
+  *face_index = index;
+  return true;
+}
+
 bool TextAtlas::layout(const render::Command& command,
                        std::vector<TextQuad>* quads) {
   const std::string_view text = command.text != nullptr ? command.text : "";
@@ -284,77 +359,8 @@ bool TextAtlas::layout(const plainroot_render_text_layout* layout,
   metrics.struct_size = sizeof(metrics);
   if (!plainroot_render_text_layout_font_v2(layout, &font) ||
       !plainroot_render_text_layout_metrics_v1(layout, &metrics) ||
-      font.data == nullptr || font.data_size == 0 || font.data_size > LONG_MAX ||
       !std::isfinite(metrics.font_size) || metrics.font_size <= 0.0F ||
       metrics.font_size * scale > 4096.0F) return false;
-
-  auto face_it = layout_faces_.find(font.font_id);
-  std::uint32_t face_index = 0;
-  if (face_it == layout_faces_.end()) {
-    auto bytes = std::make_shared<std::vector<std::uint8_t>>(
-        static_cast<const std::uint8_t*>(font.data),
-        static_cast<const std::uint8_t*>(font.data) + font.data_size);
-    FT_Face face = nullptr;
-    if (FT_New_Memory_Face(static_cast<FT_Library>(library_), bytes->data(),
-                           static_cast<FT_Long>(bytes->size()),
-                           static_cast<FT_Long>(font.face_index), &face) != 0)
-      return false;
-    if (font.variation_count != 0) {
-      FT_MM_Var* mm_var = nullptr;
-      if (FT_Get_MM_Var(face, &mm_var) != 0 || mm_var == nullptr) {
-        FT_Done_Face(face);
-        return false;
-      }
-      std::vector<FT_Fixed> coordinates(mm_var->num_axis);
-      for (FT_UInt axis = 0; axis < mm_var->num_axis; ++axis)
-        coordinates[axis] = mm_var->axis[axis].def;
-      bool valid_variations = true;
-      for (std::size_t index = 0; index < font.variation_count; ++index) {
-        const auto& variation = font.variations[index];
-        FT_UInt axis = 0;
-        while (axis < mm_var->num_axis &&
-               mm_var->axis[axis].tag != variation.axis_tag)
-          ++axis;
-        const double fixed = std::round(
-            static_cast<double>(variation.value) * 65536.0);
-        if (axis == mm_var->num_axis ||
-            fixed < static_cast<double>(std::numeric_limits<FT_Fixed>::min()) ||
-            fixed > static_cast<double>(std::numeric_limits<FT_Fixed>::max())) {
-          valid_variations = false;
-          break;
-        }
-        coordinates[axis] = static_cast<FT_Fixed>(fixed);
-      }
-      if (valid_variations &&
-          FT_Set_Var_Design_Coordinates(face, mm_var->num_axis,
-                                        coordinates.data()) != 0)
-        valid_variations = false;
-      FT_Done_MM_Var(static_cast<FT_Library>(library_), mm_var);
-      if (!valid_variations) {
-        FT_Done_Face(face);
-        return false;
-      }
-    }
-    hb_font_t* hb_font = hb_ft_font_create(face, nullptr);
-    if (hb_font == nullptr) {
-      FT_Done_Face(face);
-      return false;
-    }
-    face_index = static_cast<std::uint32_t>(faces_.size());
-    try {
-      layout_font_bytes_.push_back(std::move(bytes));
-      faces_.push_back({face, hb_font});
-      layout_faces_.emplace(font.font_id, face_index);
-    } catch (...) {
-      if (faces_.size() == face_index) {
-        hb_font_destroy(hb_font);
-        FT_Done_Face(face);
-      }
-      return false;
-    }
-  } else {
-    face_index = face_it->second;
-  }
 
   quads->clear();
   const auto pixel_size = static_cast<std::uint32_t>(
@@ -364,7 +370,13 @@ bool TextAtlas::layout(const plainroot_render_text_layout* layout,
   for (std::size_t index = 0; index < count; ++index) {
     plainroot_render_text_glyph_v1 glyph{};
     glyph.struct_size = sizeof(glyph);
-    if (!plainroot_render_text_layout_glyph_v1(layout, index, &glyph)) {
+    plainroot_render_text_font_v2 glyph_font{};
+    glyph_font.struct_size = sizeof(glyph_font);
+    std::uint32_t face_index = 0;
+    if (!plainroot_render_text_layout_glyph_v1(layout, index, &glyph) ||
+        !plainroot_render_text_layout_glyph_font_v2(layout, index,
+                                                   &glyph_font) ||
+        !ensure_layout_font(glyph_font, &face_index)) {
       quads->clear();
       return false;
     }

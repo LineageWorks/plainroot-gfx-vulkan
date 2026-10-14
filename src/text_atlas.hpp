@@ -64,6 +64,8 @@ class TextAtlas final {
   bool ensure_glyph(std::uint32_t size, std::uint32_t face_index,
                     std::uint32_t glyph_id,
                     Glyph* glyph);
+  bool ensure_layout_font(const plainroot_render_text_font_v2& font,
+                          std::uint32_t* face_index);
   void release_faces();
 
   void* library_ = nullptr;
