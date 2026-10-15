@@ -1,7 +1,7 @@
 project(
   'plainroot-gfx-vulkan',
   'cpp',
-  version: '0.2.0',
+  version: '0.3.0',
   license: 'LGPL-3.0-or-later',
   license_files: ['LICENSE', 'COPYING'],
   meson_version: '>= 1.3.0',
@@ -13,7 +13,7 @@ project(
 )
 
 vulkan_dep = dependency('vulkan', version: '>= 1.2')
-render_dep = dependency('plainroot-render', version: '>= 0.2.0')
+render_dep = dependency('plainroot-render', version: '>= 0.5.0')
 freetype_dep = dependency('freetype2', version: '>= 2.10')
 harfbuzz_dep = dependency('harfbuzz', version: '>= 2.6')
 wayland_client_dep = dependency('wayland-client', version: '>= 1.22', required: false)
@@ -57,7 +57,7 @@ pkg.generate(
   description: 'Vulkan rendering backend for PlainrootDE',
   version: meson.project_version(),
   subdirs: '.',
-  requires: ['plainroot-render >= 0.2.0', 'vulkan'],
+  requires: ['plainroot-render >= 0.5.0', 'vulkan'],
 )
 
 text_tests = executable(

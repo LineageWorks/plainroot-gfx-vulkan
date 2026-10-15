@@ -239,8 +239,8 @@ bool prepared_command_equal(const PreparedCommand& left,
                            const PreparedCommand& right) {
   if (!render_command_equal(left.command, right.command) ||
       left.image_id != right.image_id ||
-      !std::equal(std::begin(left.image_uv), std::end(left.image_uv),
-                  std::begin(right.image_uv)) ||
+      !std::equal(std::begin(left.uv), std::end(left.uv),
+                  std::begin(right.uv)) ||
       left.text_quads.size() != right.text_quads.size())
     return false;
   for (std::size_t index = 0; index < left.text_quads.size(); ++index) {
@@ -762,7 +762,10 @@ bool VulkanRenderer::submit_frame_v2(const plainroot_gfx_vulkan_frame_v2& frame,
         prepared.owned_spectrum.assign(source.base.spectrum,
                                        source.base.spectrum + source.base.spectrum_count);
         std::copy(std::begin(source.uv), std::end(source.uv),
-                  std::begin(prepared.image_uv));
+                  std::begin(prepared.uv));
+      } else if (source.base.type == PLAINROOT_RENDER_COMMAND_ARC) {
+        std::copy(std::begin(source.uv), std::end(source.uv),
+                  std::begin(prepared.uv));
       } else if (source.base.type == PLAINROOT_RENDER_COMMAND_CONVEX_POLYGON) {
         prepared.owned_spectrum.assign(source.base.spectrum,
                                        source.base.spectrum + source.base.spectrum_count);
@@ -775,7 +778,7 @@ bool VulkanRenderer::submit_frame_v2(const plainroot_gfx_vulkan_frame_v2& frame,
         }
         prepared.image_id = source.image_id;
         std::copy(std::begin(source.uv), std::end(source.uv),
-                  std::begin(prepared.image_uv));
+                  std::begin(prepared.uv));
       } else if (source.base.type == PLAINROOT_RENDER_COMMAND_TEXT_LAYOUT) {
         if (!text_atlas_.layout(source.layout, command, frame.scale,
                                 &prepared.text_quads)) {
@@ -793,7 +796,8 @@ bool VulkanRenderer::submit_frame_v2(const plainroot_gfx_vulkan_frame_v2& frame,
           source.base.type == PLAINROOT_RENDER_COMMAND_ELLIPSE ||
           source.base.type == PLAINROOT_RENDER_COMMAND_GRADIENT_RECTANGLE ||
           source.base.type == PLAINROOT_RENDER_COMMAND_GRADIENT_ELLIPSE ||
-          source.base.type == PLAINROOT_RENDER_COMMAND_CONVEX_POLYGON)
+          source.base.type == PLAINROOT_RENDER_COMMAND_CONVEX_POLYGON ||
+          source.base.type == PLAINROOT_RENDER_COMMAND_ARC)
         replacement.push_back(std::move(prepared));
     }
   } catch (...) {
@@ -2562,8 +2566,7 @@ bool VulkanRenderer::render_output(OutputFrame& output, std::string* error) {
           2.0F * command.y / static_cast<float>(output.extent.height) - 1.0F,
           2.0F * command.width / static_cast<float>(output.extent.width),
           2.0F * command.height / static_cast<float>(output.extent.height),
-          prepared.image_uv[0], prepared.image_uv[1],
-          prepared.image_uv[2], prepared.image_uv[3],
+          prepared.uv[0], prepared.uv[1], prepared.uv[2], prepared.uv[3],
           command.color[0], command.color[1], command.color[2], command.color[3],
           1.0F};
       vkCmdPushConstants(output.command_buffer, output.text_pipeline_layout,
@@ -2580,7 +2583,7 @@ bool VulkanRenderer::render_output(OutputFrame& output, std::string* error) {
                            command.clip_width, command.clip_height))
         return;
       const auto rectangle = detail::make_solid_shape_push_constants(
-          command, prepared.owned_spectrum, prepared.image_uv,
+          command, prepared.owned_spectrum, prepared.uv,
           output.extent.width, output.extent.height);
       vkCmdPushConstants(output.command_buffer, output.solid_pipeline_layout,
                          VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT,
@@ -2604,7 +2607,7 @@ bool VulkanRenderer::render_output(OutputFrame& output, std::string* error) {
         return;
       for (std::size_t index = 0; index < mesh.size(); index += 3) {
         float triangle[32]{};
-        triangle[6] = 2.0F;
+        triangle[6] = 3.0F;
         std::copy(std::begin(command.color), std::end(command.color),
                   triangle + 16);
         for (std::uint32_t vertex = 0; vertex < 3; ++vertex) {
@@ -2644,6 +2647,7 @@ bool VulkanRenderer::render_output(OutputFrame& output, std::string* error) {
           if (draw_rectangles) draw_polygon(prepared);
         } else if (command.type == PLAINROOT_RENDER_COMMAND_RECTANGLE ||
                    command.type == PLAINROOT_RENDER_COMMAND_ELLIPSE ||
+                   command.type == PLAINROOT_RENDER_COMMAND_ARC ||
                    command.type == PLAINROOT_RENDER_COMMAND_GRADIENT_RECTANGLE ||
                    command.type == PLAINROOT_RENDER_COMMAND_GRADIENT_ELLIPSE) {
           if (draw_rectangles) draw_rectangle(prepared);

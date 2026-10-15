@@ -14,6 +14,43 @@ layout(location = 0) in vec2 local_coordinate;
 layout(location = 0) out vec4 color;
 
 void main() {
+  if (solid.modes.x > 2.5) {
+    color = solid.stop_colors[0];
+    return;
+  }
+
+  if (solid.modes.x > 1.5 && solid.modes.x < 2.5) {
+    const float kTau = 6.28318530718;
+    vec2 centered = (local_coordinate - vec2(0.5)) * 2.0;
+    float half_stroke = solid.radius.x;
+    if (half_stroke <= 0.0) discard;
+    float center_radius = 1.0 - half_stroke;
+    float radial_error = abs(length(centered) - center_radius) - half_stroke;
+    float aa = max(fwidth(radial_error), 0.001);
+    float coverage = 1.0 - smoothstep(-aa, aa, radial_error);
+
+    float start_turn = solid.points.x;
+    float sweep_turn = solid.points.y;
+    if (sweep_turn <= 0.0) discard;
+    if (sweep_turn < 1.0) {
+      float angle_turn = atan(centered.y, centered.x) / kTau;
+      float relative_turn = fract(angle_turn - start_turn);
+      if (relative_turn > sweep_turn) {
+        float end_turn = start_turn + sweep_turn;
+        vec2 start_cap = center_radius *
+                         vec2(cos(start_turn * kTau), sin(start_turn * kTau));
+        vec2 end_cap = center_radius *
+                       vec2(cos(end_turn * kTau), sin(end_turn * kTau));
+        float cap_error = min(length(centered - start_cap),
+                              length(centered - end_cap)) - half_stroke;
+        coverage = 1.0 - smoothstep(-aa, aa, cap_error);
+      }
+    }
+    color = solid.stop_colors[0];
+    color.a *= coverage;
+    return;
+  }
+
   vec2 radius = solid.radius.xy;
   if (solid.modes.x > 0.5 && solid.modes.x < 1.5) {
     vec2 centered = (local_coordinate - vec2(0.5)) * 2.0;

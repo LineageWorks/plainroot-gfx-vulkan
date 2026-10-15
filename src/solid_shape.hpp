@@ -14,24 +14,27 @@ using SolidShapePushConstants = std::array<float, 32>;
 
 inline SolidShapePushConstants make_solid_shape_push_constants(
     const plainroot_render_command_v1& command,
-    const std::vector<double>& gradient_stops, const float gradient_points[4],
+    const std::vector<double>& gradient_stops, const float command_parameters[4],
     std::uint32_t target_width, std::uint32_t target_height) {
   SolidShapePushConstants values{};
   values[0] = 2.0F * command.x / static_cast<float>(target_width) - 1.0F;
   values[1] = 2.0F * command.y / static_cast<float>(target_height) - 1.0F;
   values[2] = 2.0F * command.width / static_cast<float>(target_width);
   values[3] = 2.0F * command.height / static_cast<float>(target_height);
-  const float radius = std::min(command.corner_radius,
-      0.5F * std::min(command.width, command.height));
+  const float radius = command.type == PLAINROOT_RENDER_COMMAND_ARC
+      ? command.corner_radius
+      : std::min(command.corner_radius,
+                 0.5F * std::min(command.width, command.height));
   values[4] = command.width > 0.0F ? radius / command.width : 0.0F;
   values[5] = command.height > 0.0F ? radius / command.height : 0.0F;
   values[6] = command.type == PLAINROOT_RENDER_COMMAND_ELLIPSE ||
                       command.type == PLAINROOT_RENDER_COMMAND_GRADIENT_ELLIPSE
-                  ? 1.0F : 0.0F;
+                  ? 1.0F
+              : command.type == PLAINROOT_RENDER_COMMAND_ARC ? 2.0F : 0.0F;
   values[7] = command.type == PLAINROOT_RENDER_COMMAND_GRADIENT_RECTANGLE ||
                       command.type == PLAINROOT_RENDER_COMMAND_GRADIENT_ELLIPSE
                   ? static_cast<float>(command.bar_channel) : 0.0F;
-  std::copy(gradient_points, gradient_points + 4, values.begin() + 8);
+  std::copy(command_parameters, command_parameters + 4, values.begin() + 8);
   for (std::uint32_t stop = 0; stop < 4; ++stop) {
     values[12 + stop] = stop == 0 ? 0.0F : 1.0F;
     std::copy(std::begin(command.color), std::end(command.color),
