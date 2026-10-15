@@ -734,6 +734,10 @@ bool VulkanRenderer::submit_frame_v2(const plainroot_gfx_vulkan_frame_v2& frame,
       scaled.base = command;
       scaled.base.struct_size = sizeof(scaled.base);
       scaled.struct_size = sizeof(scaled);
+      if (source.base.type == PLAINROOT_RENDER_COMMAND_ARC)
+        scaled.uv[2] *= frame.scale;
+      else if (source.base.type == PLAINROOT_RENDER_COMMAND_WAVY_LINE)
+        scaled.uv[0] *= frame.scale;
       std::vector<double> scaled_polygon;
       if (source.base.type == PLAINROOT_RENDER_COMMAND_CONVEX_POLYGON) {
         scaled_polygon.assign(source.base.spectrum,
@@ -764,7 +768,10 @@ bool VulkanRenderer::submit_frame_v2(const plainroot_gfx_vulkan_frame_v2& frame,
         std::copy(std::begin(source.uv), std::end(source.uv),
                   std::begin(prepared.uv));
       } else if (source.base.type == PLAINROOT_RENDER_COMMAND_ARC) {
-        std::copy(std::begin(source.uv), std::end(source.uv),
+        std::copy(std::begin(scaled.uv), std::end(scaled.uv),
+                  std::begin(prepared.uv));
+      } else if (source.base.type == PLAINROOT_RENDER_COMMAND_WAVY_LINE) {
+        std::copy(std::begin(scaled.uv), std::end(scaled.uv),
                   std::begin(prepared.uv));
       } else if (source.base.type == PLAINROOT_RENDER_COMMAND_CONVEX_POLYGON) {
         prepared.owned_spectrum.assign(source.base.spectrum,
@@ -797,7 +804,8 @@ bool VulkanRenderer::submit_frame_v2(const plainroot_gfx_vulkan_frame_v2& frame,
           source.base.type == PLAINROOT_RENDER_COMMAND_GRADIENT_RECTANGLE ||
           source.base.type == PLAINROOT_RENDER_COMMAND_GRADIENT_ELLIPSE ||
           source.base.type == PLAINROOT_RENDER_COMMAND_CONVEX_POLYGON ||
-          source.base.type == PLAINROOT_RENDER_COMMAND_ARC)
+          source.base.type == PLAINROOT_RENDER_COMMAND_ARC ||
+          source.base.type == PLAINROOT_RENDER_COMMAND_WAVY_LINE)
         replacement.push_back(std::move(prepared));
     }
   } catch (...) {
@@ -2648,6 +2656,7 @@ bool VulkanRenderer::render_output(OutputFrame& output, std::string* error) {
         } else if (command.type == PLAINROOT_RENDER_COMMAND_RECTANGLE ||
                    command.type == PLAINROOT_RENDER_COMMAND_ELLIPSE ||
                    command.type == PLAINROOT_RENDER_COMMAND_ARC ||
+                   command.type == PLAINROOT_RENDER_COMMAND_WAVY_LINE ||
                    command.type == PLAINROOT_RENDER_COMMAND_GRADIENT_RECTANGLE ||
                    command.type == PLAINROOT_RENDER_COMMAND_GRADIENT_ELLIPSE) {
           if (draw_rectangles) draw_rectangle(prepared);

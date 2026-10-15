@@ -25,16 +25,48 @@ inline SolidShapePushConstants make_solid_shape_push_constants(
       ? command.corner_radius
       : std::min(command.corner_radius,
                  0.5F * std::min(command.width, command.height));
-  values[4] = command.width > 0.0F ? radius / command.width : 0.0F;
-  values[5] = command.height > 0.0F ? radius / command.height : 0.0F;
+  values[4] = command.type == PLAINROOT_RENDER_COMMAND_WAVY_LINE
+                  ? (command.height > 0.0F
+                         ? command.corner_radius / command.height
+                         : 0.0F)
+              : command.width > 0.0F ? radius / command.width : 0.0F;
+  values[5] = command.type == PLAINROOT_RENDER_COMMAND_WAVY_LINE
+                  ? (command.height > 0.0F
+                         ? command.width / command.height
+                         : 0.0F)
+              : command.height > 0.0F ? radius / command.height : 0.0F;
   values[6] = command.type == PLAINROOT_RENDER_COMMAND_ELLIPSE ||
                       command.type == PLAINROOT_RENDER_COMMAND_GRADIENT_ELLIPSE
                   ? 1.0F
-              : command.type == PLAINROOT_RENDER_COMMAND_ARC ? 2.0F : 0.0F;
+              : command.type == PLAINROOT_RENDER_COMMAND_ARC ? 2.0F
+              : command.type == PLAINROOT_RENDER_COMMAND_WAVY_LINE ? 4.0F
+                                                                    : 0.0F;
   values[7] = command.type == PLAINROOT_RENDER_COMMAND_GRADIENT_RECTANGLE ||
                       command.type == PLAINROOT_RENDER_COMMAND_GRADIENT_ELLIPSE
-                  ? static_cast<float>(command.bar_channel) : 0.0F;
+                  ? static_cast<float>(command.bar_channel)
+              : command.type == PLAINROOT_RENDER_COMMAND_ARC &&
+                        command.bar_gap > 0.0F
+                  ? std::max(
+                        1.0F,
+                        std::round(
+                            6.28318530718F *
+                            (1.0F - command.corner_radius / command.width -
+                             2.0F * command_parameters[2] / command.width) *
+                            (command.width * 0.5F) / command.bar_gap))
+              : command.type == PLAINROOT_RENDER_COMMAND_WAVY_LINE
+                  ? command_parameters[3]
+                  : 0.0F;
   std::copy(command_parameters, command_parameters + 4, values.begin() + 8);
+  if (command.type == PLAINROOT_RENDER_COMMAND_ARC &&
+      command_parameters[2] > 0.0F) {
+    values[10] = 2.0F * command_parameters[2] / command.width;
+    values[11] = command_parameters[3];
+  } else if (command.type == PLAINROOT_RENDER_COMMAND_WAVY_LINE) {
+    values[8] = 2.0F * command_parameters[0] / command.height;
+    values[9] = (command.width - command.corner_radius) / command.bar_gap;
+    values[10] = command_parameters[1];
+    values[11] = command_parameters[2];
+  }
   for (std::uint32_t stop = 0; stop < 4; ++stop) {
     values[12 + stop] = stop == 0 ? 0.0F : 1.0F;
     std::copy(std::begin(command.color), std::end(command.color),

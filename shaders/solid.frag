@@ -14,8 +14,53 @@ layout(location = 0) in vec2 local_coordinate;
 layout(location = 0) out vec4 color;
 
 void main() {
-  if (solid.modes.x > 2.5) {
+  if (solid.modes.x > 2.5 && solid.modes.x < 3.5) {
     color = solid.stop_colors[0];
+    return;
+  }
+
+  if (solid.modes.x > 3.5 && solid.modes.x < 4.5) {
+    const float kTau = 6.28318530718;
+    float aspect = solid.radius.y;
+    float stroke_radius = solid.radius.x;
+    float path_start = -aspect + stroke_radius;
+    float path_end = aspect - stroke_radius;
+    float path_span = path_end - path_start;
+    if (aspect <= 0.0 || stroke_radius <= 0.0 || path_span <= 0.0)
+      discard;
+
+    vec2 point = (local_coordinate - vec2(0.5)) * vec2(2.0 * aspect, 2.0);
+    float start_fraction = solid.points.w;
+    float end_fraction = min(1.0, start_fraction + solid.modes.y);
+    float start_x = mix(path_start, path_end, start_fraction);
+    float end_x = mix(path_start, path_end, end_fraction);
+    float amplitude = solid.points.x;
+    float cycles = solid.points.y;
+    float phase_turns = solid.points.z;
+    float start_path_position = (start_x - path_start) / path_span;
+    float end_path_position = (end_x - path_start) / path_span;
+    float wave_start = amplitude *
+        sin(kTau * (start_path_position * cycles + phase_turns));
+    float wave_end = amplitude *
+        sin(kTau * (end_path_position * cycles + phase_turns));
+    float start_distance = length(point - vec2(start_x, wave_start));
+    float end_distance = length(point - vec2(end_x, wave_end));
+    float distance_to_cap = min(start_distance, end_distance) - stroke_radius;
+
+    float distance_to_stroke = distance_to_cap;
+    if (point.x >= start_x && point.x <= end_x) {
+      float path_position = (point.x - path_start) / path_span;
+      float angle = kTau * (path_position * cycles + phase_turns);
+      float wave_y = amplitude * sin(angle);
+      float slope = amplitude * kTau * cycles / path_span * cos(angle);
+      float body_distance = abs(point.y - wave_y) /
+                            sqrt(1.0 + slope * slope) - stroke_radius;
+      distance_to_stroke = min(distance_to_cap, body_distance);
+    }
+    float aa = max(fwidth(distance_to_stroke), 0.001);
+    float coverage = 1.0 - smoothstep(-aa, aa, distance_to_stroke);
+    color = solid.stop_colors[0];
+    color.a *= coverage;
     return;
   }
 
@@ -24,8 +69,14 @@ void main() {
     vec2 centered = (local_coordinate - vec2(0.5)) * 2.0;
     float half_stroke = solid.radius.x;
     if (half_stroke <= 0.0) discard;
-    float center_radius = 1.0 - half_stroke;
-    float radial_error = abs(length(centered) - center_radius) - half_stroke;
+    float amplitude = solid.points.z;
+    float cycles = solid.modes.y;
+    float phase_turns = solid.points.w;
+    float angle_turn = fract(atan(centered.y, centered.x) / kTau);
+    float center_radius = 1.0 - half_stroke - amplitude;
+    float radial_center = center_radius + amplitude *
+        sin(kTau * (angle_turn * cycles + phase_turns));
+    float radial_error = abs(length(centered) - radial_center) - half_stroke;
     float aa = max(fwidth(radial_error), 0.001);
     float coverage = 1.0 - smoothstep(-aa, aa, radial_error);
 
@@ -33,13 +84,16 @@ void main() {
     float sweep_turn = solid.points.y;
     if (sweep_turn <= 0.0) discard;
     if (sweep_turn < 1.0) {
-      float angle_turn = atan(centered.y, centered.x) / kTau;
       float relative_turn = fract(angle_turn - start_turn);
       if (relative_turn > sweep_turn) {
         float end_turn = start_turn + sweep_turn;
-        vec2 start_cap = center_radius *
+        float start_radius = center_radius + amplitude *
+            sin(kTau * (start_turn * cycles + phase_turns));
+        float end_radius = center_radius + amplitude *
+            sin(kTau * (end_turn * cycles + phase_turns));
+        vec2 start_cap = start_radius *
                          vec2(cos(start_turn * kTau), sin(start_turn * kTau));
-        vec2 end_cap = center_radius *
+        vec2 end_cap = end_radius *
                        vec2(cos(end_turn * kTau), sin(end_turn * kTau));
         float cap_error = min(length(centered - start_cap),
                               length(centered - end_cap)) - half_stroke;
