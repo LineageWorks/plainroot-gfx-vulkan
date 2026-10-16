@@ -203,6 +203,10 @@ PLAINROOT_GFX_VULKAN_API int plainroot_gfx_vulkan_renderer_reconcile(
     size_t error_buffer_size);
 PLAINROOT_GFX_VULKAN_API int plainroot_gfx_vulkan_renderer_needs_recreate(
     const plainroot_gfx_vulkan_renderer *renderer);
+/* Nonzero after a Vulkan operation reports VK_ERROR_DEVICE_LOST. The state
+ * remains latched until the renderer is shut down and initialized again. */
+PLAINROOT_GFX_VULKAN_API int plainroot_gfx_vulkan_renderer_device_lost(
+    const plainroot_gfx_vulkan_renderer *renderer);
 PLAINROOT_GFX_VULKAN_API int plainroot_gfx_vulkan_renderer_render_frame(
     plainroot_gfx_vulkan_renderer *renderer, char *error_buffer,
     size_t error_buffer_size);

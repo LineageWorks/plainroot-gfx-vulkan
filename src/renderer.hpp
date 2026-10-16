@@ -75,6 +75,7 @@ class VulkanRenderer final {
   bool destroy_image(plainroot_render_image_id image_id, std::string* error);
   bool reconcile(std::string* error);
   bool needs_recreate() const { return needs_recreate_; }
+  bool device_lost() const { return device_lost_; }
   void shutdown();
   bool render_frame(std::string* error);
   bool render_frame(plainroot_gfx_vulkan_frame_result_v1* result,
@@ -128,6 +129,7 @@ class VulkanRenderer final {
                           std::uint32_t image_index, std::string* error);
   void destroy_output_frame(OutputFrame& output);
   void fail(std::string* error, const char* operation, VkResult result) const;
+  bool reject_device_lost(std::string* error) const;
 
   plainroot_gfx_vulkan_surface_provider_v1 surface_provider_{};
   RendererSettings default_settings_{};
@@ -139,9 +141,10 @@ class VulkanRenderer final {
   std::vector<std::string> font_paths_;
   std::vector<std::string> instance_extension_storage_;
   bool needs_recreate_ = false;
+  mutable bool device_lost_ = false;
   bool reconcile_waiting_for_present_ = false;
   bool deferred_recreate_ = false;
-  bool ready_ = false;
+  mutable bool ready_ = false;
   VulkanContext context_;
   double audio_level_ = 0.0;
   bool scene_clear_color_valid_ = false;

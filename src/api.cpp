@@ -295,6 +295,14 @@ int plainroot_gfx_vulkan_renderer_needs_recreate(
              : 0;
 }
 
+int plainroot_gfx_vulkan_renderer_device_lost(
+    const plainroot_gfx_vulkan_renderer *renderer) {
+  return renderer != nullptr && renderer->implementation != nullptr &&
+                 renderer->implementation->device_lost()
+             ? 1
+             : 0;
+}
+
 int plainroot_gfx_vulkan_renderer_render_frame(
     plainroot_gfx_vulkan_renderer *renderer, char *error_buffer,
     size_t error_buffer_size) {

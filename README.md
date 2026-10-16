@@ -17,6 +17,12 @@ status and write an error message when the supplied buffer is non-null. The
 renderer must be initialized before setting audio or scene commands and before
 rendering; after `shutdown()` it can be initialized again.
 
+If a Vulkan call reports `VK_ERROR_DEVICE_LOST`, the renderer latches that
+state, rejects later state-changing and rendering calls without issuing more
+GPU work, and reports the failing operation. Query
+`plainroot_gfx_vulkan_renderer_device_lost()` to distinguish this from other
+graphics errors. Shut down and initialize the renderer again before resuming.
+
 `plainroot-render` command lists are backend-neutral. The additive frame API
 submits one target scene atomically and carries an explicit content scale.
 Frame commands use logical units with a top-left origin and positive Y down;

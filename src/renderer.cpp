@@ -202,6 +202,7 @@ const char* result_name(VkResult result) {
     case VK_ERROR_INITIALIZATION_FAILED: return "initialization failed";
     case VK_ERROR_EXTENSION_NOT_PRESENT: return "extension not present";
     case VK_ERROR_FEATURE_NOT_PRESENT: return "feature not present";
+    case VK_ERROR_DEVICE_LOST: return "device lost";
     case VK_ERROR_OUT_OF_DATE_KHR: return "out of date";
     case VK_SUBOPTIMAL_KHR: return "suboptimal";
     default: return "unknown Vulkan error";
@@ -502,6 +503,7 @@ VulkanRenderer::~VulkanRenderer() {
 }
 
 bool VulkanRenderer::update_audio_level(double level, std::string* error) {
+  if (reject_device_lost(error)) return false;
   if (!ready_ || !std::isfinite(level) || level < 0.0) {
     if (error != nullptr) *error = "audio level requires a ready renderer and a finite nonnegative value";
     return false;
@@ -514,6 +516,7 @@ bool VulkanRenderer::update_audio_level(double level, std::string* error) {
 
 bool VulkanRenderer::update_commands(
     const plainroot_render_command_list* commands, std::string* error) {
+  if (reject_device_lost(error)) return false;
   if (!ready_ || scene_command_snapshot_ == nullptr || commands == nullptr) {
     if (error != nullptr) *error = "commands require a ready renderer and a non-null list";
     return false;
@@ -624,6 +627,7 @@ bool VulkanRenderer::update_commands(
 
 bool VulkanRenderer::submit_frame(const plainroot_gfx_vulkan_frame_v1& frame,
                                   std::string* error) {
+  if (reject_device_lost(error)) return false;
   if (!ready_ || frame.commands == nullptr || frame.target_id == 0 ||
       !std::isfinite(frame.scale) || frame.scale <= 0.0F) {
     if (error != nullptr)
@@ -744,6 +748,7 @@ bool VulkanRenderer::submit_frame(const plainroot_gfx_vulkan_frame_v1& frame,
 
 bool VulkanRenderer::submit_frame_v2(const plainroot_gfx_vulkan_frame_v2& frame,
                                      std::string* error) {
+  if (reject_device_lost(error)) return false;
   ProfileTimer profile_timer(ProfileStage::preparation);
   if (!ready_ || frame.commands == nullptr || frame.target_id == 0 ||
       !std::isfinite(frame.scale) || frame.scale <= 0.0F) {
@@ -1183,6 +1188,7 @@ bool VulkanRenderer::output_frames_complete(std::string* error) const {
 bool VulkanRenderer::create_image(
     const plainroot_gfx_vulkan_image_data_v1& source,
     plainroot_render_image_id* image_id, std::string* error) {
+  if (reject_device_lost(error)) return false;
   if (!ready_ || image_id == nullptr) {
     if (error) *error = "an initialized renderer and image output handle are required";
     return false;
@@ -1214,6 +1220,7 @@ bool VulkanRenderer::create_image(
 bool VulkanRenderer::update_image(
     plainroot_render_image_id image_id,
     const plainroot_gfx_vulkan_image_data_v1& source, std::string* error) {
+  if (reject_device_lost(error)) return false;
   auto found = runtime_images_.find(image_id);
   if (!ready_ || image_id == 0 || found == runtime_images_.end()) {
     if (error) *error = "runtime image handle is unknown or renderer is not initialized";
@@ -1241,6 +1248,7 @@ bool VulkanRenderer::update_image(
 
 bool VulkanRenderer::destroy_image(plainroot_render_image_id image_id,
                                    std::string* error) {
+  if (reject_device_lost(error)) return false;
   if (!ready_ || image_id == 0 || !runtime_images_.contains(image_id)) {
     if (error) *error = "runtime image handle is unknown or renderer is not initialized";
     return false;
@@ -1262,7 +1270,7 @@ bool VulkanRenderer::destroy_image(plainroot_render_image_id image_id,
 
 void VulkanRenderer::shutdown() {
   ready_ = false;
-  context_.wait_idle();
+  if (context_.wait_idle() == VK_ERROR_DEVICE_LOST) device_lost_ = true;
   for (auto& output : outputs_) destroy_output_frame(*output);
   outputs_.clear();
   upload_jobs_.clear();
@@ -1297,8 +1305,22 @@ void VulkanRenderer::shutdown() {
 
 void VulkanRenderer::fail(std::string* error, const char* operation,
                           VkResult result) const {
+  if (result == VK_ERROR_DEVICE_LOST) {
+    device_lost_ = true;
+    ready_ = false;
+    if (error != nullptr)
+      *error = std::string("Vulkan device lost during ") + operation;
+    return;
+  }
   if (error == nullptr) return;
   *error = std::string(operation) + " failed: " + result_name(result);
+}
+
+bool VulkanRenderer::reject_device_lost(std::string* error) const {
+  if (!device_lost_) return false;
+  if (error != nullptr)
+    *error = "Vulkan device is lost; shut down and recreate the renderer";
+  return true;
 }
 
 bool VulkanRenderer::initialize(std::string* error) {
@@ -1306,6 +1328,7 @@ bool VulkanRenderer::initialize(std::string* error) {
     if (error != nullptr) *error = "renderer is already initialized";
     return false;
   }
+  device_lost_ = false;
   needs_recreate_ = false;
   reconcile_waiting_for_present_ = false;
   deferred_recreate_ = false;
@@ -1333,13 +1356,15 @@ bool VulkanRenderer::initialize(std::string* error) {
 }
 
 bool VulkanRenderer::reconcile(std::string* error) {
+  if (reject_device_lost(error)) return false;
   if (!ready_ || context_.device() == VK_NULL_HANDLE) {
     if (error != nullptr) *error = "cannot reconcile an uninitialized renderer";
     return false;
   }
   if (!context_.has_present_fences()) {
-    if (vkDeviceWaitIdle(context_.device()) != VK_SUCCESS) {
-      if (error != nullptr) *error = "unable to idle Vulkan before output update";
+    const VkResult idle_result = vkDeviceWaitIdle(context_.device());
+    if (idle_result != VK_SUCCESS) {
+      fail(error, "vkDeviceWaitIdle(before output update)", idle_result);
       return false;
     }
   } else {
@@ -3205,6 +3230,7 @@ VkResult VulkanRenderer::present_output(OutputFrame& output,
 }
 
 bool VulkanRenderer::render_frame(std::string* error) {
+  if (reject_device_lost(error)) return false;
   if (needs_recreate_) {
     if (error != nullptr) *error = "renderer outputs require reconciliation";
     return false;
@@ -3217,6 +3243,7 @@ bool VulkanRenderer::render_frame(std::string* error) {
 bool VulkanRenderer::render_frame(
     plainroot_gfx_vulkan_frame_result_v1* frame_result,
     std::string* error) {
+  if (reject_device_lost(error)) return false;
   if (frame_result == nullptr || frame_result->struct_size < sizeof(*frame_result)) {
     if (error != nullptr) *error = "invalid frame result storage";
     return false;

@@ -14,6 +14,7 @@ const char* result_name(VkResult result) {
     case VK_ERROR_INITIALIZATION_FAILED: return "initialization failed";
     case VK_ERROR_EXTENSION_NOT_PRESENT: return "extension not present";
     case VK_ERROR_FEATURE_NOT_PRESENT: return "feature not present";
+    case VK_ERROR_DEVICE_LOST: return "device lost";
     default: return "unknown Vulkan error";
   }
 }
