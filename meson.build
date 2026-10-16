@@ -30,6 +30,7 @@ gfx_library = library(
   'plainroot-gfx-vulkan',
   [
     'src/renderer.cpp',
+    'src/text_atlas_gpu.cpp',
     'src/vulkan_context.cpp',
     'src/text_atlas.cpp',
     'src/api.cpp',
@@ -66,6 +67,7 @@ text_tests = executable(
   include_directories: include_directories('src'),
   dependencies: [freetype_dep, harfbuzz_dep, render_dep],
 )
+test('Vulkan text atlas allocation', text_tests)
 polygon_mesh_tests = executable(
   'plainroot-gfx-vulkan-polygon-mesh-tests',
   'tests/polygon_mesh_test.cpp',

@@ -4,6 +4,7 @@
 #include <plainroot/render/text.h>
 
 #include <array>
+#include <cstddef>
 #include <cstdint>
 #include <map>
 #include <memory>
@@ -19,6 +20,7 @@ struct TextQuad {
   float y = 0.0F;
   float width = 0.0F;
   float height = 0.0F;
+  std::uint32_t atlas_page = 0;
   std::array<float, 4> uv{0.0F, 0.0F, 0.0F, 0.0F};
   std::array<float, 4> color{1.0F, 1.0F, 1.0F, 1.0F};
   bool has_clip = false;
@@ -32,8 +34,11 @@ class TextAtlas final {
  public:
   static constexpr std::uint32_t width = 1024;
   static constexpr std::uint32_t height = 1024;
+  static constexpr std::uint32_t max_page_count = 4;
 
   TextAtlas();
+  TextAtlas(std::uint32_t page_width, std::uint32_t page_height,
+            std::uint32_t max_pages);
   ~TextAtlas();
   TextAtlas(const TextAtlas&) = delete;
   TextAtlas& operator=(const TextAtlas&) = delete;
@@ -47,7 +52,13 @@ class TextAtlas final {
               const render::Command& command, float scale,
               std::vector<TextQuad>* quads);
   std::uint64_t generation() const { return generation_; }
-  const std::vector<std::uint8_t>& pixels() const { return pixels_; }
+  std::size_t page_count() const { return pages_.size(); }
+  const std::vector<std::uint32_t>& dirty_pages() const {
+    return dirty_pages_;
+  }
+  const std::vector<std::uint8_t>& page_pixels(std::uint32_t page) const;
+  void mark_page_uploaded(std::uint32_t page);
+  void mark_all_pages_uploaded();
 
  private:
   struct Glyph {
@@ -55,19 +66,33 @@ class TextAtlas final {
     int top = 0;
     unsigned int width = 0;
     unsigned int rows = 0;
+    std::uint32_t page = 0;
     float u0 = 0.0F;
     float v0 = 0.0F;
     float u1 = 0.0F;
     float v1 = 0.0F;
   };
 
+  struct Page {
+    std::vector<std::uint8_t> pixels;
+    std::uint32_t pack_x = 1;
+    std::uint32_t pack_y = 1;
+    std::uint32_t pack_row_height = 0;
+    bool dirty = false;
+  };
+
   bool ensure_glyph(std::uint32_t size, std::uint32_t face_index,
                     std::uint32_t glyph_id,
                     Glyph* glyph);
+  bool create_page();
+  void mark_page_dirty(std::uint32_t page);
   bool ensure_layout_font(const plainroot_render_text_font_v2& font,
                           std::uint32_t* face_index);
   void release_faces();
 
+  std::uint32_t page_width_ = width;
+  std::uint32_t page_height_ = height;
+  std::uint32_t max_pages_ = max_page_count;
   void* library_ = nullptr;
   struct FontFace {
     void* face = nullptr;
@@ -77,10 +102,8 @@ class TextAtlas final {
   std::map<std::uint64_t, std::uint32_t> layout_faces_;
   std::vector<std::shared_ptr<std::vector<std::uint8_t>>> layout_font_bytes_;
   std::unordered_map<std::uint64_t, Glyph> glyphs_;
-  std::vector<std::uint8_t> pixels_;
-  std::uint32_t pack_x_ = 1;
-  std::uint32_t pack_y_ = 1;
-  std::uint32_t pack_row_height_ = 0;
+  std::vector<Page> pages_;
+  std::vector<std::uint32_t> dirty_pages_;
   std::uint64_t generation_ = 1;
 };
 

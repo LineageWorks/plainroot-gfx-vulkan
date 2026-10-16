@@ -3,6 +3,7 @@
 #include <cassert>
 #include <algorithm>
 #include <iterator>
+#include <string>
 
 int main() {
   plainroot::text::TextAtlas atlas;
@@ -33,5 +34,50 @@ int main() {
     assert(quad.y <= command.y);
     assert(quad.y + quad.height > command.y - command.font_size);
   }
+
+  plainroot::text::TextAtlas bounded_atlas(48, 48, 2);
+  assert(bounded_atlas.available());
+  command.font_size = 24.0F;
+  std::vector<plainroot::text::TextQuad> original_glyph;
+  std::string retained_character;
+  std::string exhausted_character;
+  bool saw_second_page = false;
+  bool rejected_at_capacity = false;
+  for (char character = '!'; character <= '~'; ++character) {
+    const std::string glyph_text(1, character);
+    command.text = glyph_text.c_str();
+    std::vector<plainroot::text::TextQuad> glyph_quads;
+    if (!bounded_atlas.layout(command, &glyph_quads)) {
+      exhausted_character = glyph_text;
+      rejected_at_capacity = true;
+      break;
+    }
+    for (const auto& quad : glyph_quads)
+      saw_second_page = saw_second_page || quad.atlas_page == 1;
+    if (original_glyph.empty()) {
+      retained_character = glyph_text;
+      original_glyph = glyph_quads;
+    }
+  }
+  assert(bounded_atlas.page_count() == 2);
+  assert(saw_second_page);
+  assert(rejected_at_capacity);
+  assert(!original_glyph.empty());
+
+  const auto generation_after_rejection = bounded_atlas.generation();
+  command.text = retained_character.c_str();
+  std::vector<plainroot::text::TextQuad> retained_glyph;
+  assert(bounded_atlas.layout(command, &retained_glyph));
+  assert(retained_glyph.size() == original_glyph.size());
+  for (std::size_t index = 0; index < retained_glyph.size(); ++index) {
+    assert(retained_glyph[index].atlas_page == original_glyph[index].atlas_page);
+    assert(retained_glyph[index].uv == original_glyph[index].uv);
+  }
+  assert(bounded_atlas.generation() == generation_after_rejection);
+  command.text = exhausted_character.c_str();
+  std::vector<plainroot::text::TextQuad> rejected_quads;
+  assert(!bounded_atlas.layout(command, &rejected_quads));
+  assert(rejected_quads.empty());
+  assert(bounded_atlas.generation() == generation_after_rejection);
   return 0;
 }

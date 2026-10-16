@@ -11,11 +11,23 @@
 #include <climits>
 #include <filesystem>
 #include <limits>
+#include <new>
+#include <utility>
 
 namespace plainroot::text {
 
-TextAtlas::TextAtlas()
-    : pixels_(static_cast<std::size_t>(width) * height * 4, 0) {
+TextAtlas::TextAtlas() : TextAtlas(width, height, max_page_count) {}
+
+TextAtlas::TextAtlas(std::uint32_t page_width, std::uint32_t page_height,
+                     std::uint32_t max_pages)
+    : page_width_(page_width), page_height_(page_height), max_pages_(max_pages) {
+  if (page_width_ < 4 || page_height_ < 4 || max_pages_ == 0 ||
+      max_pages_ > max_page_count ||
+      page_height_ > std::numeric_limits<std::uint32_t>::max() / max_pages_)
+    return;
+  pages_.reserve(max_pages_);
+  dirty_pages_.reserve(max_pages_);
+  if (!create_page()) return;
   FT_Library library = nullptr;
   if (FT_Init_FreeType(&library) != 0) return;
   library_ = library;
@@ -44,12 +56,19 @@ bool TextAtlas::configure(const std::vector<std::string>& font_paths,
     if (error != nullptr) *error = "FreeType is not available";
     return false;
   }
+  if (pages_.empty()) {
+    if (error != nullptr) *error = "text atlas page capacity is unavailable";
+    return false;
+  }
   release_faces();
   glyphs_.clear();
-  std::fill(pixels_.begin(), pixels_.end(), 0);
-  pack_x_ = 1;
-  pack_y_ = 1;
-  pack_row_height_ = 0;
+  pages_.resize(1);
+  std::fill(pages_.front().pixels.begin(), pages_.front().pixels.end(), 0);
+  pages_.front().pack_x = 1;
+  pages_.front().pack_y = 1;
+  pages_.front().pack_row_height = 0;
+  pages_.front().dirty = true;
+  dirty_pages_.assign(1, 0);
   ++generation_;
 
   std::vector<std::string> candidates = font_paths;
@@ -80,6 +99,46 @@ bool TextAtlas::configure(const std::vector<std::string>& font_paths,
     return true;
   }
   return true;
+}
+
+const std::vector<std::uint8_t>& TextAtlas::page_pixels(
+    std::uint32_t page) const {
+  static const std::vector<std::uint8_t> empty;
+  if (page >= pages_.size()) return empty;
+  return pages_[page].pixels;
+}
+
+void TextAtlas::mark_page_uploaded(std::uint32_t page) {
+  if (page >= pages_.size() || !pages_[page].dirty) return;
+  pages_[page].dirty = false;
+  const auto found = std::find(dirty_pages_.begin(), dirty_pages_.end(), page);
+  if (found != dirty_pages_.end()) dirty_pages_.erase(found);
+}
+
+void TextAtlas::mark_all_pages_uploaded() {
+  for (const auto page : dirty_pages_) {
+    if (page < pages_.size()) pages_[page].dirty = false;
+  }
+  dirty_pages_.clear();
+}
+
+bool TextAtlas::create_page() {
+  if (pages_.size() >= max_pages_) return false;
+  Page page;
+  try {
+    page.pixels.assign(static_cast<std::size_t>(page_width_) * page_height_ * 4,
+                       0);
+    pages_.push_back(std::move(page));
+  } catch (const std::bad_alloc&) {
+    return false;
+  }
+  return true;
+}
+
+void TextAtlas::mark_page_dirty(std::uint32_t page) {
+  if (page >= pages_.size() || pages_[page].dirty) return;
+  pages_[page].dirty = true;
+  dirty_pages_.push_back(page);
 }
 
 bool TextAtlas::ensure_glyph(std::uint32_t size, std::uint32_t face_index,
@@ -117,28 +176,60 @@ bool TextAtlas::ensure_glyph(std::uint32_t size, std::uint32_t face_index,
                   : bitmap.width;
   if ((bitmap.rows != 0 && bitmap.buffer == nullptr) ||
       (bitmap.rows != 0 && pitch < source_row_bytes)) return false;
-  if (bitmap.width + 2 > width || bitmap.rows + 2 > height) return false;
-  if (pack_x_ + bitmap.width + 1 > width) {
-    pack_x_ = 1;
-    pack_y_ += pack_row_height_ + 1;
-    pack_row_height_ = 0;
+  if (bitmap.width == 0 || bitmap.rows == 0) {
+    Glyph glyph;
+    glyph.left = face->glyph->bitmap_left;
+    glyph.top = face->glyph->bitmap_top;
+    try {
+      glyphs_.emplace(key, glyph);
+    } catch (const std::bad_alloc&) {
+      return false;
+    }
+    *result = glyph;
+    return true;
   }
-  if (pack_y_ + bitmap.rows + 1 > height) return false;
+  if (bitmap.width > page_width_ - 2 || bitmap.rows > page_height_ - 2)
+    return false;
+
+  std::uint32_t page_index = static_cast<std::uint32_t>(pages_.size() - 1);
+  auto* page = &pages_.back();
+  std::uint32_t pack_x = page->pack_x;
+  std::uint32_t pack_y = page->pack_y;
+  std::uint32_t pack_row_height = page->pack_row_height;
+  if (pack_x + bitmap.width + 1 > page_width_) {
+    pack_x = 1;
+    pack_y += pack_row_height + 1;
+    pack_row_height = 0;
+  }
+  if (pack_y + bitmap.rows + 1 > page_height_) {
+    if (!create_page()) return false;
+    page_index = static_cast<std::uint32_t>(pages_.size() - 1);
+    page = &pages_.back();
+    pack_x = page->pack_x;
+    pack_y = page->pack_y;
+    pack_row_height = page->pack_row_height;
+  }
+  if (pack_x + bitmap.width + 1 > page_width_ ||
+      pack_y + bitmap.rows + 1 > page_height_)
+    return false;
+
   Glyph glyph;
   glyph.left = face->glyph->bitmap_left;
   glyph.top = face->glyph->bitmap_top;
   glyph.width = bitmap.width;
   glyph.rows = bitmap.rows;
-  glyph.u0 = static_cast<float>(pack_x_) / width;
-  glyph.v0 = static_cast<float>(pack_y_) / height;
-  glyph.u1 = static_cast<float>(pack_x_ + bitmap.width) / width;
-  glyph.v1 = static_cast<float>(pack_y_ + bitmap.rows) / height;
+  glyph.page = page_index;
+  glyph.u0 = static_cast<float>(pack_x) / page_width_;
+  glyph.v0 = static_cast<float>(pack_y) / page_height_;
+  glyph.u1 = static_cast<float>(pack_x + bitmap.width) / page_width_;
+  glyph.v1 = static_cast<float>(pack_y + bitmap.rows) / page_height_;
   for (unsigned int row = 0; row < bitmap.rows; ++row) {
     const unsigned int source_row = bitmap.pitch < 0
         ? bitmap.rows - 1U - row : row;
     const auto* source = bitmap.buffer + source_row * pitch;
-    auto* target = pixels_.data() +
-                   (static_cast<std::size_t>(pack_y_ + row) * width + pack_x_) * 4;
+    auto* target = page->pixels.data() +
+                   (static_cast<std::size_t>(pack_y + row) * page_width_ +
+                    pack_x) * 4;
     for (unsigned int column = 0; column < bitmap.width; ++column) {
       target[column * 4 + 0] = 255;
       target[column * 4 + 1] = 255;
@@ -165,11 +256,18 @@ bool TextAtlas::ensure_glyph(std::uint32_t size, std::uint32_t face_index,
       target[column * 4 + 3] = coverage;
     }
   }
-  pack_x_ += bitmap.width + 1;
-  pack_row_height_ = std::max(pack_row_height_, bitmap.rows);
+  try {
+    const auto [entry, inserted] = glyphs_.emplace(key, glyph);
+    *result = entry->second;
+    if (!inserted) return true;
+  } catch (const std::bad_alloc&) {
+    return false;
+  }
+  page->pack_x = pack_x + bitmap.width + 1;
+  page->pack_y = pack_y;
+  page->pack_row_height = std::max(pack_row_height, bitmap.rows);
+  mark_page_dirty(page_index);
   ++generation_;
-  *result = glyph;
-  glyphs_.emplace(key, glyph);
   return true;
 }
 
@@ -329,6 +427,7 @@ bool TextAtlas::layout(const render::Command& command,
         quad.y = command.y - glyph.top + positions[index].y_offset / 64.0F;
         quad.width = static_cast<float>(glyph.width);
         quad.height = static_cast<float>(glyph.rows);
+        quad.atlas_page = glyph.page;
         quad.uv = {glyph.u0, glyph.v0, glyph.u1, glyph.v1};
         std::copy(std::begin(command.color), std::end(command.color),
                   quad.color.begin());
@@ -391,6 +490,7 @@ bool TextAtlas::layout(const plainroot_render_text_layout* layout,
     quad.y = command.y + glyph.y * scale - atlas_glyph.top;
     quad.width = static_cast<float>(atlas_glyph.width);
     quad.height = static_cast<float>(atlas_glyph.rows);
+    quad.atlas_page = atlas_glyph.page;
     quad.uv = {atlas_glyph.u0, atlas_glyph.v0,
                atlas_glyph.u1, atlas_glyph.v1};
     std::copy(std::begin(command.color), std::end(command.color),

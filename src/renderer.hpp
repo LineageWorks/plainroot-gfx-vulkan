@@ -97,6 +97,14 @@ class VulkanRenderer final {
   bool create_solid_resources(OutputFrame& output, std::string* error);
   bool create_text_resources(OutputFrame& output, std::string* error);
   bool create_text_atlas(std::string* error);
+  bool create_text_atlas_image(std::uint32_t page_count, VkImage* image,
+                               VkDeviceMemory* memory, VkImageView* view,
+                               std::string* error);
+  void update_text_atlas_descriptors(VkImageView view);
+  void destroy_text_atlas_image(VkImage* image, VkDeviceMemory* memory,
+                                VkImageView* view);
+  bool upload_text_atlas_page(VkImage image, std::uint32_t page,
+                              bool* image_initialized, std::string* error);
   bool upload_text_atlas(std::string* error);
   bool render_output(OutputFrame& output, std::string* error);
   void destroy_output_frame(OutputFrame& output);
@@ -126,7 +134,8 @@ class VulkanRenderer final {
   VkSampler text_atlas_sampler_ = VK_NULL_HANDLE;
   VkBuffer text_atlas_staging_buffer_ = VK_NULL_HANDLE;
   VkDeviceMemory text_atlas_staging_memory_ = VK_NULL_HANDLE;
-  std::uint64_t uploaded_text_atlas_generation_ = 0;
+  std::uint32_t text_atlas_gpu_pages_ = 0;
+  bool text_atlas_image_initialized_ = false;
   std::vector<std::unique_ptr<OutputFrame>> outputs_;
 };
 
