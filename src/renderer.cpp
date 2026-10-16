@@ -59,25 +59,16 @@ struct VulkanRenderer::RuntimeImage {
   }
 };
 
-struct VulkanRenderer::UploadJob {
-  VkDevice device = VK_NULL_HANDLE;
-  VkCommandPool pool = VK_NULL_HANDLE;
-  VkBuffer staging_buffer = VK_NULL_HANDLE;
-  VkDeviceMemory staging_memory = VK_NULL_HANDLE;
-  VkCommandBuffer command = VK_NULL_HANDLE;
-  VkFence completion = VK_NULL_HANDLE;
-
-  ~UploadJob() {
-    if (completion != VK_NULL_HANDLE)
-      vkDestroyFence(device, completion, nullptr);
-    if (command != VK_NULL_HANDLE)
-      vkFreeCommandBuffers(device, pool, 1, &command);
-    if (staging_buffer != VK_NULL_HANDLE)
-      vkDestroyBuffer(device, staging_buffer, nullptr);
-    if (staging_memory != VK_NULL_HANDLE)
-      vkFreeMemory(device, staging_memory, nullptr);
-  }
-};
+VulkanRenderer::UploadJob::~UploadJob() {
+  if (completion != VK_NULL_HANDLE)
+    vkDestroyFence(device, completion, nullptr);
+  if (command != VK_NULL_HANDLE)
+    vkFreeCommandBuffers(device, pool, 1, &command);
+  if (staging_buffer != VK_NULL_HANDLE)
+    vkDestroyBuffer(device, staging_buffer, nullptr);
+  if (staging_memory != VK_NULL_HANDLE)
+    vkFreeMemory(device, staging_memory, nullptr);
+}
 
 struct VulkanRenderer::OutputFrame {
   std::uint64_t global_name = 0;
@@ -1154,6 +1145,15 @@ bool VulkanRenderer::collect_completed_uploads(std::string* error) {
       fail(error, "vkGetFenceStatus(upload)", result);
       return false;
     }
+    if ((*it)->text_atlas_upload) {
+      if ((*it)->replacement_atlas_upload) {
+        if (pending_text_atlas_uploads_ != 0)
+          --pending_text_atlas_uploads_;
+      } else {
+        text_atlas_.mark_page_uploaded((*it)->text_atlas_page,
+                                       (*it)->text_atlas_revision);
+      }
+    }
     it = upload_jobs_.erase(it);
   }
   std::string output_error;
@@ -1267,16 +1267,18 @@ void VulkanRenderer::shutdown() {
   upload_jobs_.clear();
   runtime_images_.clear();
   retired_runtime_images_.clear();
-  if (text_atlas_staging_buffer_ != VK_NULL_HANDLE)
-    vkDestroyBuffer(context_.device(), text_atlas_staging_buffer_, nullptr);
-  if (text_atlas_staging_memory_ != VK_NULL_HANDLE)
-    vkFreeMemory(context_.device(), text_atlas_staging_memory_, nullptr);
+  destroy_text_atlas_image(&pending_text_atlas_image_,
+                           &pending_text_atlas_memory_,
+                           &pending_text_atlas_view_);
+  pending_text_atlas_pages_ = 0;
+  pending_text_atlas_next_page_ = 0;
+  pending_text_atlas_uploads_ = 0;
+  pending_text_atlas_initialized_ = false;
+  pending_text_atlas_revisions_.clear();
   if (text_atlas_sampler_ != VK_NULL_HANDLE)
     vkDestroySampler(context_.device(), text_atlas_sampler_, nullptr);
   destroy_text_atlas_image(&text_atlas_image_, &text_atlas_memory_,
                            &text_atlas_view_);
-  text_atlas_staging_buffer_ = VK_NULL_HANDLE;
-  text_atlas_staging_memory_ = VK_NULL_HANDLE;
   text_atlas_sampler_ = VK_NULL_HANDLE;
   text_atlas_view_ = VK_NULL_HANDLE;
   text_atlas_image_ = VK_NULL_HANDLE;
@@ -3150,7 +3152,14 @@ bool VulkanRenderer::render_frame(
         PLAINROOT_GFX_VULKAN_FRAME_RESULT_RETRY_REQUIRED;
     return true;
   }
-  if (!upload_text_atlas(error)) return false;
+  bool atlas_deferred = false;
+  if (!upload_text_atlas(error, &atlas_deferred)) return false;
+  if (atlas_deferred) {
+    frame_result->flags =
+        PLAINROOT_GFX_VULKAN_FRAME_RESULT_TEMPORARILY_UNAVAILABLE |
+        PLAINROOT_GFX_VULKAN_FRAME_RESULT_RETRY_REQUIRED;
+    return true;
+  }
   for (auto& output : outputs_) {
     if (!output->dirty) continue;
     if (!render_output(*output, error)) return false;

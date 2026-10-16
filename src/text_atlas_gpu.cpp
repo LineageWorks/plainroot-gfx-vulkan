@@ -1,5 +1,6 @@
 #include "renderer.hpp"
 
+#include <algorithm>
 #include <cstring>
 #include <limits>
 
@@ -37,42 +38,6 @@ bool VulkanRenderer::create_text_atlas(std::string* error) {
   result = vkCreateSampler(context_.device(), &sampler_info, nullptr, &text_atlas_sampler_);
   if (result != VK_SUCCESS) {
     fail(error, "vkCreateSampler", result);
-    return false;
-  }
-  VkBufferCreateInfo buffer_info{VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO};
-  buffer_info.size = static_cast<VkDeviceSize>(text::TextAtlas::width) *
-                     text::TextAtlas::height * 4;
-  buffer_info.usage = VK_BUFFER_USAGE_TRANSFER_SRC_BIT;
-  buffer_info.sharingMode = VK_SHARING_MODE_EXCLUSIVE;
-  result = vkCreateBuffer(context_.device(), &buffer_info, nullptr,
-                          &text_atlas_staging_buffer_);
-  if (result != VK_SUCCESS) {
-    fail(error, "vkCreateBuffer", result);
-    return false;
-  }
-  VkMemoryRequirements buffer_requirements{};
-  vkGetBufferMemoryRequirements(context_.device(), text_atlas_staging_buffer_,
-                                &buffer_requirements);
-  const auto host_memory = find_text_atlas_memory_type(
-      context_.physical_device(), buffer_requirements.memoryTypeBits,
-      VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT);
-  if (host_memory == std::numeric_limits<std::uint32_t>::max()) {
-    if (error != nullptr) *error = "no host-visible memory for text atlas";
-    return false;
-  }
-  VkMemoryAllocateInfo buffer_allocation{VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO};
-  buffer_allocation.allocationSize = buffer_requirements.size;
-  buffer_allocation.memoryTypeIndex = host_memory;
-  result = vkAllocateMemory(context_.device(), &buffer_allocation, nullptr,
-                            &text_atlas_staging_memory_);
-  if (result != VK_SUCCESS) {
-    fail(error, "vkAllocateMemory", result);
-    return false;
-  }
-  result = vkBindBufferMemory(context_.device(), text_atlas_staging_buffer_,
-                              text_atlas_staging_memory_, 0);
-  if (result != VK_SUCCESS) {
-    fail(error, "vkBindBufferMemory", result);
     return false;
   }
   if (!create_text_atlas_image(1, &text_atlas_image_, &text_atlas_memory_,
@@ -179,6 +144,7 @@ void VulkanRenderer::destroy_text_atlas_image(VkImage* image,
 bool VulkanRenderer::upload_text_atlas_page(VkImage image,
                                             std::uint32_t page,
                                             bool* image_initialized,
+                                            bool replacement,
                                             std::string* error) {
   if (image == VK_NULL_HANDLE || image_initialized == nullptr ||
       page >= text_atlas_.page_count()) {
@@ -192,34 +158,72 @@ bool VulkanRenderer::upload_text_atlas_page(VkImage image,
     if (error != nullptr) *error = "text atlas page has an invalid pixel buffer";
     return false;
   }
+  auto upload = std::make_unique<UploadJob>();
+  upload->device = context_.device();
+  upload->pool = context_.command_pool();
+  upload->text_atlas_upload = true;
+  upload->replacement_atlas_upload = replacement;
+  upload->text_atlas_page = page;
+  upload->text_atlas_revision = text_atlas_.page_revision(page);
+  VkBufferCreateInfo staging_info{VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO};
+  staging_info.size = page_size;
+  staging_info.usage = VK_BUFFER_USAGE_TRANSFER_SRC_BIT;
+  staging_info.sharingMode = VK_SHARING_MODE_EXCLUSIVE;
+  VkResult result = vkCreateBuffer(context_.device(), &staging_info, nullptr,
+                                   &upload->staging_buffer);
+  if (result != VK_SUCCESS) {
+    fail(error, "vkCreateBuffer(text atlas staging)", result);
+    return false;
+  }
+  VkMemoryRequirements staging_requirements{};
+  vkGetBufferMemoryRequirements(context_.device(), upload->staging_buffer,
+                                &staging_requirements);
+  const auto host_memory = find_text_atlas_memory_type(
+      context_.physical_device(), staging_requirements.memoryTypeBits,
+      VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT);
+  if (host_memory == std::numeric_limits<std::uint32_t>::max()) {
+    if (error != nullptr) *error = "no host-visible memory for text atlas upload";
+    return false;
+  }
+  VkMemoryAllocateInfo staging_allocation{VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO};
+  staging_allocation.allocationSize = staging_requirements.size;
+  staging_allocation.memoryTypeIndex = host_memory;
+  result = vkAllocateMemory(context_.device(), &staging_allocation, nullptr,
+                            &upload->staging_memory);
+  if (result != VK_SUCCESS) {
+    fail(error, "vkAllocateMemory(text atlas staging)", result);
+    return false;
+  }
+  result = vkBindBufferMemory(context_.device(), upload->staging_buffer,
+                              upload->staging_memory, 0);
+  if (result != VK_SUCCESS) {
+    fail(error, "vkBindBufferMemory(text atlas staging)", result);
+    return false;
+  }
   void* mapped = nullptr;
-  VkResult result = vkMapMemory(context_.device(), text_atlas_staging_memory_, 0,
-                                page_size, 0, &mapped);
+  result = vkMapMemory(context_.device(), upload->staging_memory, 0, page_size,
+                       0, &mapped);
   if (result != VK_SUCCESS) {
     fail(error, "vkMapMemory(text atlas)", result);
     return false;
   }
   std::memcpy(mapped, pixels.data(), pixels.size());
-  vkUnmapMemory(context_.device(), text_atlas_staging_memory_);
+  vkUnmapMemory(context_.device(), upload->staging_memory);
 
   VkCommandBufferAllocateInfo allocation{VK_STRUCTURE_TYPE_COMMAND_BUFFER_ALLOCATE_INFO};
   allocation.commandPool = context_.command_pool();
   allocation.level = VK_COMMAND_BUFFER_LEVEL_PRIMARY;
   allocation.commandBufferCount = 1;
-  VkCommandBuffer command = VK_NULL_HANDLE;
-  result = vkAllocateCommandBuffers(context_.device(), &allocation, &command);
+  result = vkAllocateCommandBuffers(context_.device(), &allocation,
+                                    &upload->command);
   if (result != VK_SUCCESS) {
     fail(error, "vkAllocateCommandBuffers(text atlas)", result);
     return false;
   }
-  const auto free_command = [&]() {
-    vkFreeCommandBuffers(context_.device(), context_.command_pool(), 1, &command);
-  };
   VkCommandBufferBeginInfo begin{VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO};
-  result = vkBeginCommandBuffer(command, &begin);
+  result = vkBeginCommandBuffer(upload->command, &begin);
   if (result != VK_SUCCESS) {
     fail(error, "vkBeginCommandBuffer(text atlas)", result);
-    free_command();
     return false;
   }
   VkImageMemoryBarrier to_transfer{VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER};
@@ -234,7 +238,7 @@ bool VulkanRenderer::upload_text_atlas_page(VkImage image,
   to_transfer.subresourceRange.levelCount = 1;
   to_transfer.subresourceRange.layerCount = 1;
   vkCmdPipelineBarrier(
-      command,
+      upload->command,
       *image_initialized ? VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT
                          : VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT,
       VK_PIPELINE_STAGE_TRANSFER_BIT, 0, 0, nullptr, 0, nullptr, 1,
@@ -244,29 +248,37 @@ bool VulkanRenderer::upload_text_atlas_page(VkImage image,
   copy.imageSubresource.layerCount = 1;
   copy.imageOffset = {0, static_cast<std::int32_t>(page * text::TextAtlas::height), 0};
   copy.imageExtent = {text::TextAtlas::width, text::TextAtlas::height, 1};
-  vkCmdCopyBufferToImage(command, text_atlas_staging_buffer_, image,
+  vkCmdCopyBufferToImage(upload->command, upload->staging_buffer, image,
                          VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, &copy);
   VkImageMemoryBarrier to_shader = to_transfer;
   to_shader.srcAccessMask = VK_ACCESS_TRANSFER_WRITE_BIT;
   to_shader.dstAccessMask = VK_ACCESS_SHADER_READ_BIT;
   to_shader.oldLayout = VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL;
   to_shader.newLayout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
-  vkCmdPipelineBarrier(command, VK_PIPELINE_STAGE_TRANSFER_BIT,
+  vkCmdPipelineBarrier(upload->command, VK_PIPELINE_STAGE_TRANSFER_BIT,
                        VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT, 0, 0, nullptr,
                        0, nullptr, 1, &to_shader);
-  result = vkEndCommandBuffer(command);
+  result = vkEndCommandBuffer(upload->command);
   if (result != VK_SUCCESS) {
     fail(error, "vkEndCommandBuffer(text atlas)", result);
-    free_command();
     return false;
   }
+  VkFenceCreateInfo fence_info{VK_STRUCTURE_TYPE_FENCE_CREATE_INFO};
+  result = vkCreateFence(context_.device(), &fence_info, nullptr,
+                         &upload->completion);
+  if (result != VK_SUCCESS) {
+    fail(error, "vkCreateFence(text atlas)", result);
+    return false;
+  }
+  upload_jobs_.push_back(std::move(upload));
+  auto& submitted_upload = *upload_jobs_.back();
   VkSubmitInfo submit{VK_STRUCTURE_TYPE_SUBMIT_INFO};
   submit.commandBufferCount = 1;
-  submit.pCommandBuffers = &command;
-  result = vkQueueSubmit(context_.queue(), 1, &submit, VK_NULL_HANDLE);
-  if (result == VK_SUCCESS) result = vkQueueWaitIdle(context_.queue());
-  free_command();
+  submit.pCommandBuffers = &submitted_upload.command;
+  result = vkQueueSubmit(context_.queue(), 1, &submit,
+                         submitted_upload.completion);
   if (result != VK_SUCCESS) {
+    upload_jobs_.pop_back();
     fail(error, "text atlas page upload", result);
     return false;
   }
@@ -274,53 +286,109 @@ bool VulkanRenderer::upload_text_atlas_page(VkImage image,
   return true;
 }
 
-bool VulkanRenderer::upload_text_atlas(std::string* error) {
-  if (text_atlas_.dirty_pages().empty()) return true;
-  if (vkDeviceWaitIdle(context_.device()) != VK_SUCCESS) {
-    if (error != nullptr) *error = "unable to idle Vulkan before text atlas upload";
+bool VulkanRenderer::upload_text_atlas(std::string* error, bool* deferred) {
+  if (deferred == nullptr) {
+    if (error != nullptr) *error = "text atlas upload state is unavailable";
     return false;
   }
-  const auto required_pages = static_cast<std::uint32_t>(text_atlas_.page_count());
-  if (required_pages > text_atlas_gpu_pages_) {
-    VkImage replacement_image = VK_NULL_HANDLE;
-    VkDeviceMemory replacement_memory = VK_NULL_HANDLE;
-    VkImageView replacement_view = VK_NULL_HANDLE;
-    if (!create_text_atlas_image(required_pages, &replacement_image,
-                                 &replacement_memory, &replacement_view,
-                                 error))
-      return false;
-    bool replacement_initialized = false;
-    for (std::uint32_t page = 0; page < required_pages; ++page) {
+  *deferred = false;
+  if (pending_text_atlas_image_ != VK_NULL_HANDLE) {
+    while (pending_text_atlas_next_page_ < pending_text_atlas_pages_) {
+      const auto page = pending_text_atlas_next_page_;
       if (text_atlas_.page_pixels(page).empty() ||
-          !upload_text_atlas_page(replacement_image, page,
-                                  &replacement_initialized, error)) {
-        destroy_text_atlas_image(&replacement_image, &replacement_memory,
-                                 &replacement_view);
+          !upload_text_atlas_page(pending_text_atlas_image_, page,
+                                  &pending_text_atlas_initialized_, true,
+                                  error))
+        return false;
+      pending_text_atlas_revisions_[page] = text_atlas_.page_revision(page);
+      ++pending_text_atlas_uploads_;
+      ++pending_text_atlas_next_page_;
+    }
+    if (pending_text_atlas_uploads_ != 0) {
+      *deferred = true;
+      return true;
+    }
+    std::string wait_error;
+    if (!output_frames_complete(&wait_error)) {
+      if (!wait_error.empty()) {
+        if (error != nullptr) *error = std::move(wait_error);
         return false;
       }
+      *deferred = true;
+      return true;
     }
-    update_text_atlas_descriptors(replacement_view);
+    update_text_atlas_descriptors(pending_text_atlas_view_);
     VkImage old_image = text_atlas_image_;
     VkDeviceMemory old_memory = text_atlas_memory_;
     VkImageView old_view = text_atlas_view_;
-    text_atlas_image_ = replacement_image;
-    text_atlas_memory_ = replacement_memory;
-    text_atlas_view_ = replacement_view;
-    text_atlas_gpu_pages_ = required_pages;
-    text_atlas_image_initialized_ = replacement_initialized;
+    text_atlas_image_ = pending_text_atlas_image_;
+    text_atlas_memory_ = pending_text_atlas_memory_;
+    text_atlas_view_ = pending_text_atlas_view_;
+    text_atlas_gpu_pages_ = pending_text_atlas_pages_;
+    text_atlas_image_initialized_ = pending_text_atlas_initialized_;
+    pending_text_atlas_image_ = VK_NULL_HANDLE;
+    pending_text_atlas_memory_ = VK_NULL_HANDLE;
+    pending_text_atlas_view_ = VK_NULL_HANDLE;
+    for (std::uint32_t page = 0;
+         page < pending_text_atlas_revisions_.size(); ++page)
+      text_atlas_.mark_page_uploaded(page,
+                                    pending_text_atlas_revisions_[page]);
+    pending_text_atlas_pages_ = 0;
+    pending_text_atlas_next_page_ = 0;
+    pending_text_atlas_initialized_ = false;
+    pending_text_atlas_revisions_.clear();
     destroy_text_atlas_image(&old_image, &old_memory, &old_view);
-    text_atlas_.mark_all_pages_uploaded();
-    return true;
   }
 
-  while (!text_atlas_.dirty_pages().empty()) {
-    const auto page = text_atlas_.dirty_pages().front();
-    if (page >= text_atlas_gpu_pages_ ||
-        !upload_text_atlas_page(text_atlas_image_, page,
-                                &text_atlas_image_initialized_, error))
+  if (text_atlas_.dirty_pages().empty()) return true;
+  std::string wait_error;
+  if (!output_frames_complete(&wait_error)) {
+    if (!wait_error.empty()) {
+      if (error != nullptr) *error = std::move(wait_error);
       return false;
-    text_atlas_.mark_page_uploaded(page);
+    }
+    *deferred = true;
+    return true;
   }
+  const auto required_pages = static_cast<std::uint32_t>(text_atlas_.page_count());
+  if (required_pages > text_atlas_gpu_pages_) {
+    if (!create_text_atlas_image(required_pages, &pending_text_atlas_image_,
+                                 &pending_text_atlas_memory_,
+                                 &pending_text_atlas_view_,
+                                 error))
+      return false;
+    pending_text_atlas_pages_ = required_pages;
+    pending_text_atlas_next_page_ = 0;
+    pending_text_atlas_uploads_ = 0;
+    pending_text_atlas_initialized_ = false;
+    pending_text_atlas_revisions_.assign(required_pages, 0);
+    return upload_text_atlas(error, deferred);
+  }
+
+  bool stale_page_upload_pending = false;
+  for (const auto page : text_atlas_.dirty_pages()) {
+    if (page >= text_atlas_gpu_pages_) {
+      if (error != nullptr) *error = "dirty text atlas page is out of range";
+      return false;
+    }
+    const auto revision = text_atlas_.page_revision(page);
+    const auto pending = std::find_if(upload_jobs_.begin(), upload_jobs_.end(),
+        [page](const auto& upload) {
+          return upload->text_atlas_upload &&
+                 !upload->replacement_atlas_upload &&
+                 upload->text_atlas_page == page;
+        });
+    if (pending != upload_jobs_.end()) {
+      stale_page_upload_pending |=
+          (*pending)->text_atlas_revision != revision;
+      continue;
+    }
+    if (!upload_text_atlas_page(text_atlas_image_, page,
+                                &text_atlas_image_initialized_, false,
+                                error))
+      return false;
+  }
+  *deferred = stale_page_upload_pending;
   return true;
 }
 

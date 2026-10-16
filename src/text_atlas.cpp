@@ -67,6 +67,7 @@ bool TextAtlas::configure(const std::vector<std::string>& font_paths,
   pages_.front().pack_x = 1;
   pages_.front().pack_y = 1;
   pages_.front().pack_row_height = 0;
+  ++pages_.front().revision;
   pages_.front().dirty = true;
   dirty_pages_.assign(1, 0);
   ++generation_;
@@ -108,11 +109,20 @@ const std::vector<std::uint8_t>& TextAtlas::page_pixels(
   return pages_[page].pixels;
 }
 
+std::uint64_t TextAtlas::page_revision(std::uint32_t page) const {
+  return page < pages_.size() ? pages_[page].revision : 0;
+}
+
 void TextAtlas::mark_page_uploaded(std::uint32_t page) {
   if (page >= pages_.size() || !pages_[page].dirty) return;
   pages_[page].dirty = false;
   const auto found = std::find(dirty_pages_.begin(), dirty_pages_.end(), page);
   if (found != dirty_pages_.end()) dirty_pages_.erase(found);
+}
+
+void TextAtlas::mark_page_uploaded(std::uint32_t page,
+                                   std::uint64_t revision) {
+  if (page_revision(page) == revision) mark_page_uploaded(page);
 }
 
 void TextAtlas::mark_all_pages_uploaded() {
@@ -266,6 +276,7 @@ bool TextAtlas::ensure_glyph(std::uint32_t size, std::uint32_t face_index,
   page->pack_x = pack_x + bitmap.width + 1;
   page->pack_y = pack_y;
   page->pack_row_height = std::max(pack_row_height, bitmap.rows);
+  ++page->revision;
   mark_page_dirty(page_index);
   ++generation_;
   return true;

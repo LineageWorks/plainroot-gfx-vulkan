@@ -83,7 +83,20 @@ class VulkanRenderer final {
  private:
   struct OutputFrame;
   struct RuntimeImage;
-  struct UploadJob;
+  struct UploadJob {
+    VkDevice device = VK_NULL_HANDLE;
+    VkCommandPool pool = VK_NULL_HANDLE;
+    VkBuffer staging_buffer = VK_NULL_HANDLE;
+    VkDeviceMemory staging_memory = VK_NULL_HANDLE;
+    VkCommandBuffer command = VK_NULL_HANDLE;
+    VkFence completion = VK_NULL_HANDLE;
+    bool text_atlas_upload = false;
+    bool replacement_atlas_upload = false;
+    std::uint32_t text_atlas_page = 0;
+    std::uint64_t text_atlas_revision = 0;
+
+    ~UploadJob();
+  };
   bool upload_runtime_image(const RendererImage& source, RuntimeImage& image,
                             std::string* error);
   bool collect_completed_uploads(std::string* error);
@@ -107,8 +120,9 @@ class VulkanRenderer final {
   void destroy_text_atlas_image(VkImage* image, VkDeviceMemory* memory,
                                 VkImageView* view);
   bool upload_text_atlas_page(VkImage image, std::uint32_t page,
-                              bool* image_initialized, std::string* error);
-  bool upload_text_atlas(std::string* error);
+                              bool* image_initialized, bool replacement,
+                              std::string* error);
+  bool upload_text_atlas(std::string* error, bool* deferred);
   bool render_output(OutputFrame& output, std::string* error);
   void destroy_output_frame(OutputFrame& output);
   void fail(std::string* error, const char* operation, VkResult result) const;
@@ -137,10 +151,16 @@ class VulkanRenderer final {
   VkDeviceMemory text_atlas_memory_ = VK_NULL_HANDLE;
   VkImageView text_atlas_view_ = VK_NULL_HANDLE;
   VkSampler text_atlas_sampler_ = VK_NULL_HANDLE;
-  VkBuffer text_atlas_staging_buffer_ = VK_NULL_HANDLE;
-  VkDeviceMemory text_atlas_staging_memory_ = VK_NULL_HANDLE;
   std::uint32_t text_atlas_gpu_pages_ = 0;
   bool text_atlas_image_initialized_ = false;
+  VkImage pending_text_atlas_image_ = VK_NULL_HANDLE;
+  VkDeviceMemory pending_text_atlas_memory_ = VK_NULL_HANDLE;
+  VkImageView pending_text_atlas_view_ = VK_NULL_HANDLE;
+  std::uint32_t pending_text_atlas_pages_ = 0;
+  std::uint32_t pending_text_atlas_next_page_ = 0;
+  std::uint32_t pending_text_atlas_uploads_ = 0;
+  bool pending_text_atlas_initialized_ = false;
+  std::vector<std::uint64_t> pending_text_atlas_revisions_;
   std::vector<std::unique_ptr<OutputFrame>> outputs_;
 };
 

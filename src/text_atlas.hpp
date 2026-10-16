@@ -57,7 +57,9 @@ class TextAtlas final {
     return dirty_pages_;
   }
   const std::vector<std::uint8_t>& page_pixels(std::uint32_t page) const;
+  std::uint64_t page_revision(std::uint32_t page) const;
   void mark_page_uploaded(std::uint32_t page);
+  void mark_page_uploaded(std::uint32_t page, std::uint64_t revision);
   void mark_all_pages_uploaded();
 
  private:
@@ -78,6 +80,7 @@ class TextAtlas final {
     std::uint32_t pack_x = 1;
     std::uint32_t pack_y = 1;
     std::uint32_t pack_row_height = 0;
+    std::uint64_t revision = 1;
     bool dirty = false;
   };
 
