@@ -83,8 +83,11 @@ class VulkanRenderer final {
  private:
   struct OutputFrame;
   struct RuntimeImage;
+  struct UploadJob;
   bool upload_runtime_image(const RendererImage& source, RuntimeImage& image,
                             std::string* error);
+  bool collect_completed_uploads(std::string* error);
+  bool output_frames_complete(std::string* error) const;
   bool get_target(std::size_t index, RenderTarget* target) const;
   bool targets(std::vector<RenderTarget>* result, std::string* error) const;
   bool create_surfaces(std::string* error);
@@ -115,6 +118,8 @@ class VulkanRenderer final {
   std::map<std::string, RendererSettings> output_settings_;
   std::map<std::uint64_t, RendererImage> images_;
   std::map<plainroot_render_image_id, std::unique_ptr<RuntimeImage>> runtime_images_;
+  std::vector<std::unique_ptr<RuntimeImage>> retired_runtime_images_;
+  std::vector<std::unique_ptr<UploadJob>> upload_jobs_;
   std::vector<std::string> font_paths_;
   std::vector<std::string> instance_extension_storage_;
   bool needs_recreate_ = false;

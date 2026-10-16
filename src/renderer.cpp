@@ -59,6 +59,26 @@ struct VulkanRenderer::RuntimeImage {
   }
 };
 
+struct VulkanRenderer::UploadJob {
+  VkDevice device = VK_NULL_HANDLE;
+  VkCommandPool pool = VK_NULL_HANDLE;
+  VkBuffer staging_buffer = VK_NULL_HANDLE;
+  VkDeviceMemory staging_memory = VK_NULL_HANDLE;
+  VkCommandBuffer command = VK_NULL_HANDLE;
+  VkFence completion = VK_NULL_HANDLE;
+
+  ~UploadJob() {
+    if (completion != VK_NULL_HANDLE)
+      vkDestroyFence(device, completion, nullptr);
+    if (command != VK_NULL_HANDLE)
+      vkFreeCommandBuffers(device, pool, 1, &command);
+    if (staging_buffer != VK_NULL_HANDLE)
+      vkDestroyBuffer(device, staging_buffer, nullptr);
+    if (staging_memory != VK_NULL_HANDLE)
+      vkFreeMemory(device, staging_memory, nullptr);
+  }
+};
+
 struct VulkanRenderer::OutputFrame {
   std::uint64_t global_name = 0;
   std::uint64_t generation = 0;
@@ -1044,27 +1064,16 @@ bool VulkanRenderer::upload_runtime_image(const RendererImage& source,
   write.pImageInfo = &sampled;
   vkUpdateDescriptorSets(device, 1, &write, 0, nullptr);
 
-  struct Upload {
-    VkDevice device;
-    VkCommandPool pool;
-    VkBuffer buffer = VK_NULL_HANDLE;
-    VkDeviceMemory memory = VK_NULL_HANDLE;
-    VkCommandBuffer command = VK_NULL_HANDLE;
-    bool pending = false;
-    ~Upload() {
-      if (pending) vkDeviceWaitIdle(device);
-      if (command) vkFreeCommandBuffers(device, pool, 1, &command);
-      if (buffer) vkDestroyBuffer(device, buffer, nullptr);
-      if (memory) vkFreeMemory(device, memory, nullptr);
-    }
-  } upload{device, context_.command_pool()};
+  auto upload = std::make_unique<UploadJob>();
+  upload->device = device;
+  upload->pool = context_.command_pool();
   VkBufferCreateInfo buffer{VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO};
   buffer.size = source.rgba.size();
   buffer.usage = VK_BUFFER_USAGE_TRANSFER_SRC_BIT;
   buffer.sharingMode = VK_SHARING_MODE_EXCLUSIVE;
-  if (!check(vkCreateBuffer(device, &buffer, nullptr, &upload.buffer), "vkCreateBuffer"))
+  if (!check(vkCreateBuffer(device, &buffer, nullptr, &upload->staging_buffer), "vkCreateBuffer"))
     return false;
-  vkGetBufferMemoryRequirements(device, upload.buffer, &requirements);
+  vkGetBufferMemoryRequirements(device, upload->staging_buffer, &requirements);
   allocation.allocationSize = requirements.size;
   allocation.memoryTypeIndex = find_memory_type(context_.physical_device(),
       requirements.memoryTypeBits,
@@ -1073,23 +1082,23 @@ bool VulkanRenderer::upload_runtime_image(const RendererImage& source,
     if (error) *error = "no host-visible memory for runtime image upload";
     return false;
   }
-  if (!check(vkAllocateMemory(device, &allocation, nullptr, &upload.memory), "vkAllocateMemory") ||
-      !check(vkBindBufferMemory(device, upload.buffer, upload.memory, 0), "vkBindBufferMemory"))
+  if (!check(vkAllocateMemory(device, &allocation, nullptr, &upload->staging_memory), "vkAllocateMemory") ||
+      !check(vkBindBufferMemory(device, upload->staging_buffer, upload->staging_memory, 0), "vkBindBufferMemory"))
     return false;
   void* pixels = nullptr;
-  if (!check(vkMapMemory(device, upload.memory, 0, source.rgba.size(), 0, &pixels), "vkMapMemory"))
+  if (!check(vkMapMemory(device, upload->staging_memory, 0, source.rgba.size(), 0, &pixels), "vkMapMemory"))
     return false;
   std::memcpy(pixels, source.rgba.data(), source.rgba.size());
-  vkUnmapMemory(device, upload.memory);
+  vkUnmapMemory(device, upload->staging_memory);
   VkCommandBufferAllocateInfo command{VK_STRUCTURE_TYPE_COMMAND_BUFFER_ALLOCATE_INFO};
-  command.commandPool = upload.pool;
+  command.commandPool = upload->pool;
   command.level = VK_COMMAND_BUFFER_LEVEL_PRIMARY;
   command.commandBufferCount = 1;
-  if (!check(vkAllocateCommandBuffers(device, &command, &upload.command), "vkAllocateCommandBuffers"))
+  if (!check(vkAllocateCommandBuffers(device, &command, &upload->command), "vkAllocateCommandBuffers"))
     return false;
   VkCommandBufferBeginInfo begin{VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO};
   begin.flags = VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT;
-  if (!check(vkBeginCommandBuffer(upload.command, &begin), "vkBeginCommandBuffer"))
+  if (!check(vkBeginCommandBuffer(upload->command, &begin), "vkBeginCommandBuffer"))
     return false;
   VkImageMemoryBarrier barrier{VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER};
   barrier.dstAccessMask = VK_ACCESS_TRANSFER_WRITE_BIT;
@@ -1099,28 +1108,74 @@ bool VulkanRenderer::upload_runtime_image(const RendererImage& source,
   barrier.dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
   barrier.image = image.image;
   barrier.subresourceRange = view.subresourceRange;
-  vkCmdPipelineBarrier(upload.command, VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT,
+  vkCmdPipelineBarrier(upload->command, VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT,
       VK_PIPELINE_STAGE_TRANSFER_BIT, 0, 0, nullptr, 0, nullptr, 1, &barrier);
   VkBufferImageCopy region{};
   region.imageSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1};
   region.imageExtent = info.extent;
-  vkCmdCopyBufferToImage(upload.command, upload.buffer, image.image,
+  vkCmdCopyBufferToImage(upload->command, upload->staging_buffer, image.image,
       VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, &region);
   barrier.srcAccessMask = VK_ACCESS_TRANSFER_WRITE_BIT;
   barrier.dstAccessMask = VK_ACCESS_SHADER_READ_BIT;
   barrier.oldLayout = VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL;
   barrier.newLayout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
-  vkCmdPipelineBarrier(upload.command, VK_PIPELINE_STAGE_TRANSFER_BIT,
+  vkCmdPipelineBarrier(upload->command, VK_PIPELINE_STAGE_TRANSFER_BIT,
       VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT, 0, 0, nullptr, 0, nullptr, 1, &barrier);
-  if (!check(vkEndCommandBuffer(upload.command), "vkEndCommandBuffer")) return false;
+  if (!check(vkEndCommandBuffer(upload->command), "vkEndCommandBuffer")) return false;
+  VkFenceCreateInfo fence_info{VK_STRUCTURE_TYPE_FENCE_CREATE_INFO};
+  if (!check(vkCreateFence(device, &fence_info, nullptr, &upload->completion),
+             "vkCreateFence(runtime image upload)"))
+    return false;
+  // Retain the staging memory and command until the GPU signals completion.
+  // Queue order makes later frame submissions observe the uploaded image.
+  upload_jobs_.push_back(std::move(upload));
+  auto& submitted_upload = *upload_jobs_.back();
   VkSubmitInfo submit{VK_STRUCTURE_TYPE_SUBMIT_INFO};
   submit.commandBufferCount = 1;
-  submit.pCommandBuffers = &upload.command;
-  if (!check(vkQueueSubmit(context_.queue(), 1, &submit, VK_NULL_HANDLE), "vkQueueSubmit"))
+  submit.pCommandBuffers = &submitted_upload.command;
+  const VkResult submit_result = vkQueueSubmit(context_.queue(), 1, &submit,
+                                               submitted_upload.completion);
+  if (submit_result != VK_SUCCESS) {
+    upload_jobs_.pop_back();
+    return check(submit_result, "vkQueueSubmit");
+  }
+  return true;
+}
+
+bool VulkanRenderer::collect_completed_uploads(std::string* error) {
+  for (auto it = upload_jobs_.begin(); it != upload_jobs_.end();) {
+    const VkResult result = vkGetFenceStatus(context_.device(),
+                                              (*it)->completion);
+    if (result == VK_NOT_READY) {
+      ++it;
+      continue;
+    }
+    if (result != VK_SUCCESS) {
+      fail(error, "vkGetFenceStatus(upload)", result);
+      return false;
+    }
+    it = upload_jobs_.erase(it);
+  }
+  std::string output_error;
+  if (output_frames_complete(&output_error)) retired_runtime_images_.clear();
+  if (!output_error.empty()) {
+    if (error != nullptr) *error = std::move(output_error);
     return false;
-  upload.pending = true;
-  if (!check(vkQueueWaitIdle(context_.queue()), "vkQueueWaitIdle")) return false;
-  upload.pending = false;
+  }
+  return true;
+}
+
+bool VulkanRenderer::output_frames_complete(std::string* error) const {
+  for (const auto& output : outputs_) {
+    if (output->in_flight == VK_NULL_HANDLE) continue;
+    const VkResult result = vkGetFenceStatus(context_.device(),
+                                              output->in_flight);
+    if (result == VK_NOT_READY) return false;
+    if (result != VK_SUCCESS) {
+      fail(error, "vkGetFenceStatus(output)", result);
+      return false;
+    }
+  }
   return true;
 }
 
@@ -1133,8 +1188,6 @@ bool VulkanRenderer::create_image(
   }
   RendererImage pixels;
   if (!copy_image_data(source, &pixels, error)) return false;
-  auto image = std::make_unique<RuntimeImage>();
-  if (!upload_runtime_image(pixels, *image, error)) return false;
   auto id = next_runtime_image_id.load(std::memory_order_relaxed);
   do {
     if (id == UINT64_MAX) {
@@ -1143,7 +1196,16 @@ bool VulkanRenderer::create_image(
     }
   } while (!next_runtime_image_id.compare_exchange_weak(id, id + 1,
                                                        std::memory_order_relaxed));
-  runtime_images_.emplace(id, std::move(image));
+  auto [image_it, inserted] = runtime_images_.emplace(
+      id, std::make_unique<RuntimeImage>());
+  if (!inserted) {
+    if (error) *error = "runtime image handle is already in use";
+    return false;
+  }
+  if (!upload_runtime_image(pixels, *image_it->second, error)) {
+    runtime_images_.erase(image_it);
+    return false;
+  }
   *image_id = id;
   return true;
 }
@@ -1158,10 +1220,12 @@ bool VulkanRenderer::update_image(
   }
   RendererImage pixels;
   if (!copy_image_data(source, &pixels, error)) return false;
+  retired_runtime_images_.reserve(retired_runtime_images_.size() + 1);
   auto replacement = std::make_unique<RuntimeImage>();
   if (!upload_runtime_image(pixels, *replacement, error)) return false;
-  // The synchronous queue upload also completes all previous draws before the
-  // old image and descriptor are destroyed. Failed uploads leave it untouched.
+  // Queue submission order puts the replacement upload after prior draws. Keep
+  // the old image alive until their output fences have completed.
+  retired_runtime_images_.push_back(std::move(found->second));
   found->second = std::move(replacement);
   for (auto& output : outputs_) {
     for (const auto& prepared : output->submitted_commands) {
@@ -1188,12 +1252,10 @@ bool VulkanRenderer::destroy_image(plainroot_render_image_id image_id,
       }
     }
   }
-  const auto result = context_.wait_idle();
-  if (result != VK_SUCCESS) {
-    fail(error, "vkDeviceWaitIdle", result);
-    return false;
-  }
-  runtime_images_.erase(image_id);
+  retired_runtime_images_.reserve(retired_runtime_images_.size() + 1);
+  const auto found = runtime_images_.find(image_id);
+  retired_runtime_images_.push_back(std::move(found->second));
+  runtime_images_.erase(found);
   return true;
 }
 
@@ -1202,7 +1264,9 @@ void VulkanRenderer::shutdown() {
   context_.wait_idle();
   for (auto& output : outputs_) destroy_output_frame(*output);
   outputs_.clear();
+  upload_jobs_.clear();
   runtime_images_.clear();
+  retired_runtime_images_.clear();
   if (text_atlas_staging_buffer_ != VK_NULL_HANDLE)
     vkDestroyBuffer(context_.device(), text_atlas_staging_buffer_, nullptr);
   if (text_atlas_staging_memory_ != VK_NULL_HANDLE)
@@ -3079,6 +3143,7 @@ bool VulkanRenderer::render_frame(
                           PLAINROOT_GFX_VULKAN_FRAME_RESULT_RETRY_REQUIRED;
     return true;
   }
+  if (!collect_completed_uploads(error)) return false;
   if (outputs_.empty()) {
     frame_result->flags =
         PLAINROOT_GFX_VULKAN_FRAME_RESULT_TEMPORARILY_UNAVAILABLE |

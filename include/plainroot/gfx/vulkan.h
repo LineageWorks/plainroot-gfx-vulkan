@@ -81,8 +81,9 @@ typedef struct plainroot_gfx_vulkan_image_v1 {
 } plainroot_gfx_vulkan_image_v1;
 
 /* Tightly packed or row-strided straight-alpha RGBA8 input. Pixel bytes are
- * copied synchronously. A zero row_stride means width * 4; otherwise it must
- * be at least width * 4. byte_count covers through the final row's pixels. */
+ * copied synchronously; the GPU upload is queued and ordered before later
+ * frame submissions. A zero row_stride means width * 4; otherwise it must be
+ * at least width * 4. byte_count covers through the final row's pixels. */
 typedef struct plainroot_gfx_vulkan_image_data_v1 {
   uint32_t struct_size;
   uint32_t width;
