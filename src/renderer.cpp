@@ -20,6 +20,12 @@
 
 namespace plainroot::graphics {
 
+namespace {
+// Keep waits on the toolkit's event thread short. A timeout is a normal
+// scheduling outcome; the next event-loop iteration will retry the frame.
+constexpr std::uint64_t kGpuWaitTimeoutNs = 2'000'000;
+}
+
 struct DamageRegion {
   bool valid = false;
   float left = 0.0F;
@@ -2367,20 +2373,22 @@ bool VulkanRenderer::create_image_resources(OutputFrame& output,
 bool VulkanRenderer::render_output(OutputFrame& output, std::string* error) {
   output.frame_presented = false;
   const auto fence_wait_started = std::chrono::steady_clock::now();
-  VkResult result = vkWaitForFences(context_.device(), 1, &output.in_flight, VK_TRUE,
-                                    std::numeric_limits<std::uint64_t>::max());
+  VkResult result = vkWaitForFences(context_.device(), 1, &output.in_flight,
+                                    VK_TRUE, kGpuWaitTimeoutNs);
   record_profile(ProfileStage::fence_wait,
       std::chrono::duration<double, std::milli>(
           std::chrono::steady_clock::now() - fence_wait_started).count());
+  if (result == VK_TIMEOUT) return true;
   if (result != VK_SUCCESS) {
     fail(error, "vkWaitForFences", result);
     return false;
   }
   std::uint32_t image_index = 0;
   result = vkAcquireNextImageKHR(context_.device(), output.swapchain,
-                                 std::numeric_limits<std::uint64_t>::max(),
+                                 kGpuWaitTimeoutNs,
                                  output.image_available, VK_NULL_HANDLE,
                                  &image_index);
+  if (result == VK_TIMEOUT) return true;
   if (result == VK_ERROR_OUT_OF_DATE_KHR) {
     needs_recreate_ = true;
     return true;
