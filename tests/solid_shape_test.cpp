@@ -102,5 +102,19 @@ int main() {
       !near(bars[2].y, 10.0F) || bars[0].type != PLAINROOT_RENDER_COMMAND_RECTANGLE ||
       !near(bars[0].color[0], 0.018F) || !near(bars[2].color[0], 0.09F))
     return 6;
+  const auto retained_bars = bars;
+  if (plainroot::graphics::detail::make_spectrum_bar_commands(
+          spectrum, 0.0F, &bars) || bars.size() != retained_bars.size() ||
+      bars[0].x != retained_bars[0].x ||
+      plainroot::graphics::detail::make_spectrum_bar_commands(
+          rectangle, 1.0F, &bars) || bars.size() != retained_bars.size())
+    return 7;
+  const double clamped_levels[] = {-3.0, 0.5, 4.0};
+  spectrum.spectrum = clamped_levels;
+  if (!plainroot::graphics::detail::make_spectrum_bar_commands(
+          spectrum, 1.0F, &bars) || bars.size() != 3 ||
+      !near(bars.front().height, 3.0F) ||
+      !near(bars.back().height, spectrum.height))
+    return 8;
   return 0;
 }
