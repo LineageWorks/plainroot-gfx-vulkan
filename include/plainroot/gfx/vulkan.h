@@ -116,6 +116,27 @@ typedef struct plainroot_gfx_vulkan_frame_v2 {
   const plainroot_render_command_list_v2 *commands;
 } plainroot_gfx_vulkan_frame_v2;
 
+enum {
+  PLAINROOT_GFX_VULKAN_FRAME_RESULT_PRESENTED = 1u << 0,
+  PLAINROOT_GFX_VULKAN_FRAME_RESULT_RETRY_REQUIRED = 1u << 1,
+  PLAINROOT_GFX_VULKAN_FRAME_RESULT_RECREATE_REQUIRED = 1u << 2,
+  PLAINROOT_GFX_VULKAN_FRAME_RESULT_TEMPORARILY_UNAVAILABLE = 1u << 3,
+};
+
+/* Result of one nonfatal render attempt. Flags may be combined. PRESENTED
+ * means at least one output accepted a presentation request; it does not
+ * guarantee that the compositor has displayed it yet. RETRY_REQUIRED means
+ * retained output content still needs rendering. RECREATE_REQUIRED means
+ * reconcile before the next render attempt. TEMPORARILY_UNAVAILABLE means no
+ * output is currently available; retained content remains available for a
+ * later retry. A zero flags value means there was no dirty output to render.
+ * The function return value still distinguishes fatal errors (zero) from a
+ * completed, nonfatal attempt (nonzero). */
+typedef struct plainroot_gfx_vulkan_frame_result_v1 {
+  uint32_t struct_size;
+  uint32_t flags;
+} plainroot_gfx_vulkan_frame_result_v1;
+
 typedef struct plainroot_gfx_vulkan_options_v1 {
   uint32_t struct_size;
   plainroot_gfx_vulkan_settings_v1 default_settings;
@@ -183,6 +204,11 @@ PLAINROOT_GFX_VULKAN_API int plainroot_gfx_vulkan_renderer_needs_recreate(
     const plainroot_gfx_vulkan_renderer *renderer);
 PLAINROOT_GFX_VULKAN_API int plainroot_gfx_vulkan_renderer_render_frame(
     plainroot_gfx_vulkan_renderer *renderer, char *error_buffer,
+    size_t error_buffer_size);
+PLAINROOT_GFX_VULKAN_API int
+plainroot_gfx_vulkan_renderer_render_frame_with_result_v1(
+    plainroot_gfx_vulkan_renderer *renderer,
+    plainroot_gfx_vulkan_frame_result_v1 *result, char *error_buffer,
     size_t error_buffer_size);
 PLAINROOT_GFX_VULKAN_API void plainroot_gfx_vulkan_renderer_shutdown(
     plainroot_gfx_vulkan_renderer *renderer);

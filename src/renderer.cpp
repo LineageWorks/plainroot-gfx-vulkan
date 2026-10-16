@@ -104,7 +104,7 @@ struct VulkanRenderer::OutputFrame {
   std::array<float, 4> scene_parameters{1.0F, 1.0F, 1.0F, 0.0F};
   bool texture_uploaded = false;
   bool dirty = true;
-  bool frame_submitted = false;
+  bool frame_presented = false;
   bool has_frame_submission = false;
   float content_scale = 1.0F;
   std::vector<PreparedCommand> submitted_commands;
@@ -2544,7 +2544,7 @@ bool VulkanRenderer::create_image_resources(OutputFrame& output,
 }
 
 bool VulkanRenderer::render_output(OutputFrame& output, std::string* error) {
-  output.frame_submitted = false;
+  output.frame_presented = false;
   const auto fence_wait_started = std::chrono::steady_clock::now();
   VkResult result = vkWaitForFences(context_.device(), 1, &output.in_flight, VK_TRUE,
                                     std::numeric_limits<std::uint64_t>::max());
@@ -3079,7 +3079,6 @@ bool VulkanRenderer::render_output(OutputFrame& output, std::string* error) {
       retire_acquired_image();
       return false;
     }
-    output.frame_submitted = true;
     output.initialized[image_index] = true;
     output.image_damage[image_index] = {};
     if (texture_upload_recorded) output.texture_uploaded = true;
@@ -3102,6 +3101,7 @@ bool VulkanRenderer::render_output(OutputFrame& output, std::string* error) {
     }
     if (result == VK_SUBOPTIMAL_KHR || result == VK_ERROR_OUT_OF_DATE_KHR)
       needs_recreate_ = true;
+    output.frame_presented = result != VK_ERROR_OUT_OF_DATE_KHR;
     return true;
   }
   VkImageMemoryBarrier to_transfer{VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER};
@@ -3189,7 +3189,6 @@ bool VulkanRenderer::render_output(OutputFrame& output, std::string* error) {
     retire_acquired_image();
     return false;
   }
-  output.frame_submitted = true;
   output.initialized[image_index] = true;
   output.image_damage[image_index] = {};
   VkPresentInfoKHR present{VK_STRUCTURE_TYPE_PRESENT_INFO_KHR};
@@ -3211,23 +3210,63 @@ bool VulkanRenderer::render_output(OutputFrame& output, std::string* error) {
   }
   if (result == VK_SUBOPTIMAL_KHR || result == VK_ERROR_OUT_OF_DATE_KHR)
     needs_recreate_ = true;
+  output.frame_presented = result != VK_ERROR_OUT_OF_DATE_KHR;
   return true;
 }
 
 bool VulkanRenderer::render_frame(std::string* error) {
+  if (needs_recreate_) {
+    if (error != nullptr) *error = "renderer outputs require reconciliation";
+    return false;
+  }
+  plainroot_gfx_vulkan_frame_result_v1 result{};
+  result.struct_size = sizeof(result);
+  return render_frame(&result, error);
+}
+
+bool VulkanRenderer::render_frame(
+    plainroot_gfx_vulkan_frame_result_v1* frame_result,
+    std::string* error) {
+  if (frame_result == nullptr || frame_result->struct_size < sizeof(*frame_result)) {
+    if (error != nullptr) *error = "invalid frame result storage";
+    return false;
+  }
+  frame_result->flags = 0;
   if (!ready_ || context_.device() == VK_NULL_HANDLE) {
     if (error != nullptr) *error = "cannot render with an uninitialized renderer";
     return false;
   }
   if (needs_recreate_) {
-    if (error != nullptr) *error = "renderer outputs require reconciliation";
-    return false;
+    frame_result->flags = PLAINROOT_GFX_VULKAN_FRAME_RESULT_RECREATE_REQUIRED |
+                          PLAINROOT_GFX_VULKAN_FRAME_RESULT_RETRY_REQUIRED;
+    return true;
+  }
+  if (outputs_.empty()) {
+    frame_result->flags =
+        PLAINROOT_GFX_VULKAN_FRAME_RESULT_TEMPORARILY_UNAVAILABLE |
+        PLAINROOT_GFX_VULKAN_FRAME_RESULT_RETRY_REQUIRED;
+    return true;
   }
   if (!upload_text_atlas(error)) return false;
   for (auto& output : outputs_) {
     if (!output->dirty) continue;
     if (!render_output(*output, error)) return false;
-    if (output->frame_submitted) output->dirty = false;
+    if (output->frame_presented) {
+      output->dirty = false;
+      frame_result->flags |= PLAINROOT_GFX_VULKAN_FRAME_RESULT_PRESENTED;
+    }
+    if (needs_recreate_) {
+      frame_result->flags |=
+          PLAINROOT_GFX_VULKAN_FRAME_RESULT_RECREATE_REQUIRED |
+          PLAINROOT_GFX_VULKAN_FRAME_RESULT_RETRY_REQUIRED;
+      break;
+    }
+    if (!output->frame_presented) {
+      frame_result->flags |=
+          PLAINROOT_GFX_VULKAN_FRAME_RESULT_TEMPORARILY_UNAVAILABLE |
+          PLAINROOT_GFX_VULKAN_FRAME_RESULT_RETRY_REQUIRED;
+      break;
+    }
   }
   return true;
 }

@@ -77,6 +77,8 @@ class VulkanRenderer final {
   bool needs_recreate() const { return needs_recreate_; }
   void shutdown();
   bool render_frame(std::string* error);
+  bool render_frame(plainroot_gfx_vulkan_frame_result_v1* result,
+                    std::string* error);
 
  private:
   struct OutputFrame;

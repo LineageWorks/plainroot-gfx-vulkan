@@ -312,6 +312,27 @@ int plainroot_gfx_vulkan_renderer_render_frame(
   return result ? 1 : 0;
 }
 
+int plainroot_gfx_vulkan_renderer_render_frame_with_result_v1(
+    plainroot_gfx_vulkan_renderer *renderer,
+    plainroot_gfx_vulkan_frame_result_v1 *frame_result, char *error_buffer,
+    size_t error_buffer_size) {
+  if (renderer == nullptr || renderer->implementation == nullptr ||
+      frame_result == nullptr || frame_result->struct_size < sizeof(*frame_result))
+    return 0;
+  frame_result->flags = 0;
+  std::string error;
+  bool result = false;
+  try {
+    result = renderer->implementation->render_frame(frame_result, &error);
+  } catch (const std::exception& exception) {
+    error = exception.what();
+  } catch (...) {
+    error = "unexpected exception while rendering frame";
+  }
+  if (!result) write_error(error_buffer, error_buffer_size, error);
+  return result ? 1 : 0;
+}
+
 void plainroot_gfx_vulkan_renderer_shutdown(plainroot_gfx_vulkan_renderer *renderer) {
   if (renderer != nullptr && renderer->implementation != nullptr)
     renderer->implementation->shutdown();
