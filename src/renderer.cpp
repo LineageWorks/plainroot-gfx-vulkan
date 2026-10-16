@@ -280,31 +280,9 @@ bool read_shader(const char* name, std::vector<std::uint32_t>* code,
   return false;
 }
 
-bool render_command_equal(const plainroot_render_command_v1& left,
-                          const plainroot_render_command_v1& right) {
-  const std::string_view left_text = left.text != nullptr ? left.text : "";
-  const std::string_view right_text = right.text != nullptr ? right.text : "";
-  return left.type == right.type && left.target_id == right.target_id &&
-         left.user_tag == right.user_tag &&
-         std::equal(std::begin(left.color), std::end(left.color),
-                    std::begin(right.color)) &&
-         left.x == right.x && left.y == right.y && left.width == right.width &&
-         left.height == right.height && left_text == right_text &&
-         left.font_size == right.font_size && left.has_clip == right.has_clip &&
-         left.clip_x == right.clip_x && left.clip_y == right.clip_y &&
-         left.clip_width == right.clip_width && left.clip_height == right.clip_height &&
-         left.bar_count == right.bar_count && left.bar_channel == right.bar_channel &&
-         left.bar_gap == right.bar_gap && left.corner_radius == right.corner_radius &&
-         left.spectrum_count == right.spectrum_count &&
-         (left.spectrum_count == 0 ||
-          (left.spectrum != nullptr && right.spectrum != nullptr &&
-           std::equal(left.spectrum, left.spectrum + left.spectrum_count,
-                      right.spectrum)));
-}
-
 bool prepared_command_equal(const PreparedCommand& left,
                            const PreparedCommand& right) {
-  if (!render_command_equal(left.command, right.command) ||
+  if (!plainroot_render_command_v1_equal(&left.command, &right.command) ||
       left.image_id != right.image_id ||
       !std::equal(std::begin(left.uv), std::end(left.uv),
                   std::begin(right.uv)) ||
@@ -336,7 +314,7 @@ bool render_commands_equal(const plainroot_render_command_list* left,
     right_command.struct_size = sizeof(right_command);
     if (!plainroot_render_command_list_get(left, index, &left_command) ||
         !plainroot_render_command_list_get(right, index, &right_command) ||
-        !render_command_equal(left_command, right_command))
+        !plainroot_render_command_v1_equal(&left_command, &right_command))
       return false;
   }
   return true;
@@ -603,8 +581,9 @@ bool VulkanRenderer::update_commands(
       const bool has_old = index < scene_commands_.size();
       const bool has_new = index < prepared_commands.size();
       if (has_old && has_new &&
-          render_command_equal(scene_commands_[index].command,
-                               prepared_commands[index].command))
+          plainroot_render_command_v1_equal(
+              &scene_commands_[index].command,
+              &prepared_commands[index].command))
         continue;
       if (has_old)
         mark_command_damage(scene_commands_[index].command,
@@ -724,9 +703,9 @@ bool VulkanRenderer::submit_frame(const plainroot_gfx_vulkan_frame_v1& frame,
     for (std::size_t index = 0; index < changed; ++index) {
       const bool old_exists = index < output.submitted_commands.size();
       const bool new_exists = index < replacement.size();
-      if (old_exists && new_exists && render_command_equal(
-              output.submitted_commands[index].command,
-              replacement[index].command)) continue;
+      if (old_exists && new_exists && plainroot_render_command_v1_equal(
+              &output.submitted_commands[index].command,
+              &replacement[index].command)) continue;
       if (old_exists) mark_command_damage(
           output.submitted_commands[index].command,
           &output.submitted_commands[index].text_quads, output);
