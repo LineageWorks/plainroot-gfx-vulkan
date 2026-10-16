@@ -38,6 +38,34 @@ bool has_device_extension(VkPhysicalDevice device, const char* wanted) {
                      });
 }
 
+bool has_instance_extension(const char* wanted) {
+  std::uint32_t count = 0;
+  if (vkEnumerateInstanceExtensionProperties(nullptr, &count, nullptr) != VK_SUCCESS)
+    return false;
+  std::vector<VkExtensionProperties> extensions(count);
+  if (vkEnumerateInstanceExtensionProperties(nullptr, &count, extensions.data()) !=
+      VK_SUCCESS)
+    return false;
+  return std::any_of(extensions.begin(), extensions.end(),
+                     [wanted](const VkExtensionProperties& extension) {
+                       return std::strcmp(extension.extensionName, wanted) == 0;
+                     });
+}
+
+bool supports_present_fences(VkInstance instance, VkPhysicalDevice device) {
+  if (!has_device_extension(device, VK_KHR_SWAPCHAIN_MAINTENANCE_1_EXTENSION_NAME))
+    return false;
+  VkPhysicalDeviceSwapchainMaintenance1FeaturesKHR feature{
+      VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_SWAPCHAIN_MAINTENANCE_1_FEATURES_KHR};
+  VkPhysicalDeviceFeatures2 features{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2};
+  features.pNext = &feature;
+  const auto get_features2 = reinterpret_cast<PFN_vkGetPhysicalDeviceFeatures2KHR>(
+      vkGetInstanceProcAddr(instance, "vkGetPhysicalDeviceFeatures2KHR"));
+  if (get_features2 == nullptr) return false;
+  get_features2(device, &features);
+  return feature.swapchainMaintenance1 == VK_TRUE;
+}
+
 }  // namespace
 
 VulkanContext::~VulkanContext() { shutdown(); }
@@ -55,10 +83,22 @@ bool VulkanContext::create_instance(
   application.engineVersion = VK_MAKE_VERSION(0, 1, 0);
   application.apiVersion = VK_API_VERSION_1_0;
 
+  std::vector<const char*> enabled_extensions = extensions;
+  properties2_enabled_ = has_instance_extension(
+      VK_KHR_GET_PHYSICAL_DEVICE_PROPERTIES_2_EXTENSION_NAME);
+  if (properties2_enabled_ &&
+      std::none_of(enabled_extensions.begin(), enabled_extensions.end(),
+                   [](const char* extension) {
+                     return std::strcmp(
+                         extension,
+                         VK_KHR_GET_PHYSICAL_DEVICE_PROPERTIES_2_EXTENSION_NAME) == 0;
+                   }))
+    enabled_extensions.push_back(
+        VK_KHR_GET_PHYSICAL_DEVICE_PROPERTIES_2_EXTENSION_NAME);
   VkInstanceCreateInfo create_info{VK_STRUCTURE_TYPE_INSTANCE_CREATE_INFO};
   create_info.pApplicationInfo = &application;
-  create_info.enabledExtensionCount = static_cast<std::uint32_t>(extensions.size());
-  create_info.ppEnabledExtensionNames = extensions.data();
+  create_info.enabledExtensionCount = static_cast<std::uint32_t>(enabled_extensions.size());
+  create_info.ppEnabledExtensionNames = enabled_extensions.data();
   const VkResult result = vkCreateInstance(&create_info, nullptr, &instance_);
   if (result != VK_SUCCESS) set_error(error, "vkCreateInstance", result);
   return result == VK_SUCCESS;
@@ -102,6 +142,8 @@ bool VulkanContext::select_device(std::span<const VkSurfaceKHR> surfaces,
       if (presents_everywhere) {
         physical_device_ = device;
         queue_family_ = family;
+        present_fences_enabled_ = properties2_enabled_ &&
+                                  supports_present_fences(instance_, device);
         return true;
       }
     }
@@ -117,12 +159,19 @@ bool VulkanContext::create_device(std::string* error) {
   queue_info.queueFamilyIndex = queue_family_;
   queue_info.queueCount = 1;
   queue_info.pQueuePriorities = &priority;
-  const char* extensions[] = {VK_KHR_SWAPCHAIN_EXTENSION_NAME};
+  std::vector<const char*> extensions{VK_KHR_SWAPCHAIN_EXTENSION_NAME};
+  VkPhysicalDeviceSwapchainMaintenance1FeaturesKHR maintenance_feature{
+      VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_SWAPCHAIN_MAINTENANCE_1_FEATURES_KHR};
+  if (present_fences_enabled_) {
+    extensions.push_back(VK_KHR_SWAPCHAIN_MAINTENANCE_1_EXTENSION_NAME);
+    maintenance_feature.swapchainMaintenance1 = VK_TRUE;
+  }
   VkDeviceCreateInfo create_info{VK_STRUCTURE_TYPE_DEVICE_CREATE_INFO};
   create_info.queueCreateInfoCount = 1;
   create_info.pQueueCreateInfos = &queue_info;
-  create_info.enabledExtensionCount = 1;
-  create_info.ppEnabledExtensionNames = extensions;
+  create_info.enabledExtensionCount = static_cast<std::uint32_t>(extensions.size());
+  create_info.ppEnabledExtensionNames = extensions.data();
+  if (present_fences_enabled_) create_info.pNext = &maintenance_feature;
   const VkResult result =
       vkCreateDevice(physical_device_, &create_info, nullptr, &device_);
   if (result != VK_SUCCESS) {
@@ -161,6 +210,8 @@ void VulkanContext::shutdown() {
   physical_device_ = VK_NULL_HANDLE;
   queue_ = VK_NULL_HANDLE;
   queue_family_ = 0;
+  properties2_enabled_ = false;
+  present_fences_enabled_ = false;
 }
 
 }  // namespace plainroot::graphics

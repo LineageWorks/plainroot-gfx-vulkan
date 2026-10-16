@@ -124,6 +124,8 @@ class VulkanRenderer final {
                               std::string* error);
   bool upload_text_atlas(std::string* error, bool* deferred);
   bool render_output(OutputFrame& output, std::string* error);
+  VkResult present_output(OutputFrame& output, VkSemaphore wait_semaphore,
+                          std::uint32_t image_index, std::string* error);
   void destroy_output_frame(OutputFrame& output);
   void fail(std::string* error, const char* operation, VkResult result) const;
 
@@ -137,6 +139,8 @@ class VulkanRenderer final {
   std::vector<std::string> font_paths_;
   std::vector<std::string> instance_extension_storage_;
   bool needs_recreate_ = false;
+  bool reconcile_waiting_for_present_ = false;
+  bool deferred_recreate_ = false;
   bool ready_ = false;
   VulkanContext context_;
   double audio_level_ = 0.0;

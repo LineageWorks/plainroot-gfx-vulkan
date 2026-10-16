@@ -89,6 +89,7 @@ struct VulkanRenderer::OutputFrame {
   VkSemaphore image_available = VK_NULL_HANDLE;
   std::vector<VkSemaphore> render_finished;
   VkFence in_flight = VK_NULL_HANDLE;
+  std::vector<VkFence> present_fences;
   VkBuffer staging_buffer = VK_NULL_HANDLE;
   VkDeviceMemory staging_memory = VK_NULL_HANDLE;
   std::uint64_t surface_generation = 0;
@@ -1306,6 +1307,8 @@ bool VulkanRenderer::initialize(std::string* error) {
     return false;
   }
   needs_recreate_ = false;
+  reconcile_waiting_for_present_ = false;
+  deferred_recreate_ = false;
   std::vector<const char*> extensions;
   extensions.reserve(instance_extension_storage_.size());
   for (const auto& extension : instance_extension_storage_)
@@ -1334,13 +1337,45 @@ bool VulkanRenderer::reconcile(std::string* error) {
     if (error != nullptr) *error = "cannot reconcile an uninitialized renderer";
     return false;
   }
-  if (vkDeviceWaitIdle(context_.device()) != VK_SUCCESS) {
-    if (error != nullptr) *error = "unable to idle Vulkan before output update";
-    return false;
+  if (!context_.has_present_fences()) {
+    if (vkDeviceWaitIdle(context_.device()) != VK_SUCCESS) {
+      if (error != nullptr) *error = "unable to idle Vulkan before output update";
+      return false;
+    }
+  } else {
+    bool pending = false;
+    for (const auto& output : outputs_) {
+      if (output->in_flight != VK_NULL_HANDLE) {
+        const VkResult result = vkGetFenceStatus(context_.device(), output->in_flight);
+        if (result == VK_NOT_READY) pending = true;
+        else if (result != VK_SUCCESS) {
+          fail(error, "vkGetFenceStatus(output before reconcile)", result);
+          return false;
+        }
+      }
+      for (const auto fence : output->present_fences) {
+        const VkResult result = vkGetFenceStatus(context_.device(), fence);
+        if (result == VK_NOT_READY) pending = true;
+        else if (result != VK_SUCCESS) {
+          fail(error, "vkGetFenceStatus(present before reconcile)", result);
+          return false;
+        }
+      }
+    }
+    if (pending) {
+      if (!reconcile_waiting_for_present_)
+        deferred_recreate_ = needs_recreate_;
+      needs_recreate_ = true;
+      reconcile_waiting_for_present_ = true;
+      return true;
+    }
   }
   std::vector<RenderTarget> current_targets;
   if (!targets(&current_targets, error)) return false;
-  const bool force_recreate = needs_recreate_;
+  const bool force_recreate = needs_recreate_ &&
+      (!reconcile_waiting_for_present_ || deferred_recreate_);
+  reconcile_waiting_for_present_ = false;
+  deferred_recreate_ = false;
   struct RetainedFrame {
     std::uint64_t target_id = 0;
     std::uint64_t generation = 0;
@@ -2449,6 +2484,19 @@ bool VulkanRenderer::render_output(OutputFrame& output, std::string* error) {
     fail(error, "vkWaitForFences", result);
     return false;
   }
+  for (auto it = output.present_fences.begin(); it != output.present_fences.end();) {
+    result = vkGetFenceStatus(context_.device(), *it);
+    if (result == VK_NOT_READY) {
+      ++it;
+      continue;
+    }
+    if (result != VK_SUCCESS) {
+      fail(error, "vkGetFenceStatus(present)", result);
+      return false;
+    }
+    vkDestroyFence(context_.device(), *it, nullptr);
+    it = output.present_fences.erase(it);
+  }
   std::uint32_t image_index = 0;
   result = vkAcquireNextImageKHR(context_.device(), output.swapchain,
                                  kGpuWaitTimeoutNs,
@@ -2986,14 +3034,9 @@ bool VulkanRenderer::render_output(OutputFrame& output, std::string* error) {
     output.initialized[image_index] = true;
     output.image_damage[image_index] = {};
     if (texture_upload_recorded) output.texture_uploaded = true;
-    VkPresentInfoKHR present{VK_STRUCTURE_TYPE_PRESENT_INFO_KHR};
-    present.waitSemaphoreCount = 1;
-    present.pWaitSemaphores = &output.render_finished[image_index];
-    present.swapchainCount = 1;
-    present.pSwapchains = &output.swapchain;
-    present.pImageIndices = &image_index;
     queue_started = std::chrono::steady_clock::now();
-    result = vkQueuePresentKHR(context_.queue(), &present);
+    result = present_output(output, output.render_finished[image_index],
+                            image_index, error);
     record_profile(ProfileStage::present,
         std::chrono::duration<double, std::milli>(
             std::chrono::steady_clock::now() - queue_started).count());
@@ -3095,14 +3138,9 @@ bool VulkanRenderer::render_output(OutputFrame& output, std::string* error) {
   }
   output.initialized[image_index] = true;
   output.image_damage[image_index] = {};
-  VkPresentInfoKHR present{VK_STRUCTURE_TYPE_PRESENT_INFO_KHR};
-  present.waitSemaphoreCount = 1;
-  present.pWaitSemaphores = &output.render_finished[image_index];
-  present.swapchainCount = 1;
-  present.pSwapchains = &output.swapchain;
-  present.pImageIndices = &image_index;
   queue_started = std::chrono::steady_clock::now();
-  result = vkQueuePresentKHR(context_.queue(), &present);
+  result = present_output(output, output.render_finished[image_index],
+                          image_index, error);
   record_profile(ProfileStage::present,
       std::chrono::duration<double, std::milli>(
           std::chrono::steady_clock::now() - queue_started).count());
@@ -3116,6 +3154,54 @@ bool VulkanRenderer::render_output(OutputFrame& output, std::string* error) {
     needs_recreate_ = true;
   output.frame_presented = result != VK_ERROR_OUT_OF_DATE_KHR;
   return true;
+}
+
+VkResult VulkanRenderer::present_output(OutputFrame& output,
+                                        VkSemaphore wait_semaphore,
+                                        std::uint32_t image_index,
+                                        std::string* error) {
+  VkFence present_fence = VK_NULL_HANDLE;
+  if (context_.has_present_fences()) {
+    VkFenceCreateInfo fence_info{VK_STRUCTURE_TYPE_FENCE_CREATE_INFO};
+    const VkResult create_result = vkCreateFence(
+        context_.device(), &fence_info, nullptr, &present_fence);
+    if (create_result != VK_SUCCESS) {
+      fail(error, "vkCreateFence(present)", create_result);
+      (void)vkQueueWaitIdle(context_.queue());
+      return create_result;
+    }
+  }
+  VkPresentInfoKHR present{VK_STRUCTURE_TYPE_PRESENT_INFO_KHR};
+  present.waitSemaphoreCount = 1;
+  present.pWaitSemaphores = &wait_semaphore;
+  present.swapchainCount = 1;
+  present.pSwapchains = &output.swapchain;
+  present.pImageIndices = &image_index;
+  VkSwapchainPresentFenceInfoKHR fence_info{
+      VK_STRUCTURE_TYPE_SWAPCHAIN_PRESENT_FENCE_INFO_KHR};
+  if (present_fence != VK_NULL_HANDLE) {
+    fence_info.swapchainCount = 1;
+    fence_info.pFences = &present_fence;
+    present.pNext = &fence_info;
+  }
+  const VkResult result = vkQueuePresentKHR(context_.queue(), &present);
+  if (present_fence != VK_NULL_HANDLE) {
+    if (result == VK_SUCCESS || result == VK_SUBOPTIMAL_KHR) {
+      output.present_fences.push_back(present_fence);
+    } else {
+      // For an unsuccessful present, wait for the queue to consume the call
+      // before releasing its optional fence. This is an exceptional recovery
+      // path; normal resize and replacement paths stay nonblocking.
+      const VkResult idle_result = vkQueueWaitIdle(context_.queue());
+      if (idle_result != VK_SUCCESS) {
+        fail(error, "vkQueueWaitIdle(after failed present)", idle_result);
+        output.present_fences.push_back(present_fence);
+        return idle_result;
+      }
+      vkDestroyFence(context_.device(), present_fence, nullptr);
+    }
+  }
+  return result;
 }
 
 bool VulkanRenderer::render_frame(std::string* error) {
@@ -3239,6 +3325,9 @@ void VulkanRenderer::destroy_output_frame(OutputFrame& output) {
     vkFreeMemory(context_.device(), output.texture_memory, nullptr);
   if (output.in_flight != VK_NULL_HANDLE)
     vkDestroyFence(context_.device(), output.in_flight, nullptr);
+  for (const auto fence : output.present_fences)
+    if (fence != VK_NULL_HANDLE)
+      vkDestroyFence(context_.device(), fence, nullptr);
   for (const auto semaphore : output.render_finished)
     if (semaphore != VK_NULL_HANDLE)
       vkDestroySemaphore(context_.device(), semaphore, nullptr);

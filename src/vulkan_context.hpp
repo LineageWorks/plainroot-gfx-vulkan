@@ -33,6 +33,7 @@ class VulkanContext final {
   VkQueue queue() const { return queue_; }
   std::uint32_t queue_family() const { return queue_family_; }
   VkCommandPool command_pool() const { return command_pool_; }
+  bool has_present_fences() const { return present_fences_enabled_; }
 
  private:
   VkInstance instance_ = VK_NULL_HANDLE;
@@ -41,6 +42,8 @@ class VulkanContext final {
   VkQueue queue_ = VK_NULL_HANDLE;
   std::uint32_t queue_family_ = 0;
   VkCommandPool command_pool_ = VK_NULL_HANDLE;
+  bool properties2_enabled_ = false;
+  bool present_fences_enabled_ = false;
 };
 
 }  // namespace plainroot::graphics
