@@ -1,6 +1,6 @@
 shader_targets = []
 foreach shader : ['image.vert', 'image.frag', 'solid.vert', 'solid.frag',
-                  'text.vert', 'text.frag']
+                  'stroke.vert', 'stroke.frag', 'text.vert', 'text.frag']
   shader_targets += custom_target(
     shader.underscorify() + '-spirv',
     input: shader,

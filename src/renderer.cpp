@@ -8,6 +8,7 @@
 #include <atomic>
 #include <array>
 #include <cmath>
+#include <chrono>
 #include <cstdlib>
 #include <cstring>
 #include <fstream>
@@ -25,6 +26,11 @@ struct DamageRegion {
   float top = 0.0F;
   float right = 0.0F;
   float bottom = 0.0F;
+};
+
+struct StrokeVertex {
+  float position[2];
+  float color[4];
 };
 
 struct VulkanRenderer::RuntimeImage {
@@ -78,6 +84,12 @@ struct VulkanRenderer::OutputFrame {
   VkPipeline pipeline = VK_NULL_HANDLE;
   VkPipelineLayout solid_pipeline_layout = VK_NULL_HANDLE;
   VkPipeline solid_pipeline = VK_NULL_HANDLE;
+  VkPipelineLayout stroke_pipeline_layout = VK_NULL_HANDLE;
+  VkPipeline stroke_pipeline = VK_NULL_HANDLE;
+  VkBuffer stroke_vertex_buffer = VK_NULL_HANDLE;
+  VkDeviceMemory stroke_vertex_memory = VK_NULL_HANDLE;
+  void* stroke_vertex_mapping = nullptr;
+  VkDeviceSize stroke_vertex_capacity = 0;
   VkPipelineLayout text_pipeline_layout = VK_NULL_HANDLE;
   VkPipeline text_pipeline = VK_NULL_HANDLE;
   VkDescriptorSetLayout text_descriptor_set_layout = VK_NULL_HANDLE;
@@ -106,6 +118,61 @@ struct VulkanRenderer::OutputFrame {
 };
 
 namespace {
+
+enum class ProfileStage : std::size_t {
+  preparation, fence_wait, command_recording, queue_submit, present, count
+};
+
+struct ProfileMetrics {
+  bool enabled = [] {
+    const char* value = std::getenv("PLAINROOT_PROFILE_RENDER");
+    return value != nullptr && value[0] != '\0' && value[0] != '0';
+  }();
+  std::chrono::steady_clock::time_point started =
+      std::chrono::steady_clock::now();
+  std::array<double, static_cast<std::size_t>(ProfileStage::count)> milliseconds{};
+  std::array<std::uint64_t, static_cast<std::size_t>(ProfileStage::count)> counts{};
+};
+
+void record_profile(ProfileStage stage, double milliseconds) {
+  static ProfileMetrics metrics;
+  if (!metrics.enabled) return;
+  const auto index = static_cast<std::size_t>(stage);
+  metrics.milliseconds[index] += milliseconds;
+  ++metrics.counts[index];
+  const auto now = std::chrono::steady_clock::now();
+  const double elapsed = std::chrono::duration<double>(now - metrics.started).count();
+  if (elapsed < 1.0) return;
+  std::fprintf(stderr,
+      "plainroot-gfx-vulkan-profile interval_s=%.2f prepare_ms=%.3f fence_wait_ms=%.3f command_recording_ms=%.3f queue_submit_ms=%.3f present_ms=%.3f\n",
+      elapsed,
+      metrics.counts[0] ? metrics.milliseconds[0] / metrics.counts[0] : 0.0,
+      metrics.counts[1] ? metrics.milliseconds[1] / metrics.counts[1] : 0.0,
+      metrics.counts[2] ? metrics.milliseconds[2] / metrics.counts[2] : 0.0,
+      metrics.counts[3] ? metrics.milliseconds[3] / metrics.counts[3] : 0.0,
+      metrics.counts[4] ? metrics.milliseconds[4] / metrics.counts[4] : 0.0);
+  metrics.started = now;
+  metrics.milliseconds.fill(0.0);
+  metrics.counts.fill(0);
+}
+
+class ProfileTimer final {
+ public:
+  explicit ProfileTimer(ProfileStage stage) : stage_(stage) {}
+  ~ProfileTimer() { finish(); }
+  void finish() {
+    if (!active_) return;
+    const auto elapsed = std::chrono::duration<double, std::milli>(
+        std::chrono::steady_clock::now() - started_).count();
+    record_profile(stage_, elapsed);
+    active_ = false;
+  }
+ private:
+  ProfileStage stage_;
+  std::chrono::steady_clock::time_point started_ =
+      std::chrono::steady_clock::now();
+  bool active_ = true;
+};
 
 std::atomic<plainroot_render_image_id> next_runtime_image_id{1};
 
@@ -679,6 +746,7 @@ bool VulkanRenderer::submit_frame(const plainroot_gfx_vulkan_frame_v1& frame,
 
 bool VulkanRenderer::submit_frame_v2(const plainroot_gfx_vulkan_frame_v2& frame,
                                      std::string* error) {
+  ProfileTimer profile_timer(ProfileStage::preparation);
   if (!ready_ || frame.commands == nullptr || frame.target_id == 0 ||
       !std::isfinite(frame.scale) || frame.scale <= 0.0F) {
     if (error != nullptr)
@@ -745,6 +813,16 @@ bool VulkanRenderer::submit_frame_v2(const plainroot_gfx_vulkan_frame_v2& frame,
         for (auto& coordinate : scaled_polygon) coordinate *= frame.scale;
         scaled.base.spectrum = scaled_polygon.data();
       }
+      std::vector<double> scaled_polyline;
+      if (source.base.type == PLAINROOT_RENDER_COMMAND_POLYLINE) {
+        scaled_polyline.assign(source.base.spectrum,
+                               source.base.spectrum + source.base.spectrum_count);
+        for (std::size_t point = 0; point < source.base.bar_count; ++point) {
+          scaled_polyline[point * 6] *= frame.scale;
+          scaled_polyline[point * 6 + 1] *= frame.scale;
+        }
+        scaled.base.spectrum = scaled_polyline.data();
+      }
       if (!plainroot_render_command_v2_validate(&scaled)) {
         if (error != nullptr) *error = "scaled frame command is outside supported coordinate limits";
         return false;
@@ -778,6 +856,8 @@ bool VulkanRenderer::submit_frame_v2(const plainroot_gfx_vulkan_frame_v2& frame,
                                        source.base.spectrum + source.base.spectrum_count);
         for (auto& coordinate : prepared.owned_spectrum)
           coordinate *= frame.scale;
+      } else if (source.base.type == PLAINROOT_RENDER_COMMAND_POLYLINE) {
+        prepared.owned_spectrum = std::move(scaled_polyline);
       } else if (source.base.type == PLAINROOT_RENDER_COMMAND_IMAGE) {
         if (runtime_images_.find(source.image_id) == runtime_images_.end()) {
           if (error != nullptr) *error = "frame references an unknown runtime image";
@@ -805,7 +885,8 @@ bool VulkanRenderer::submit_frame_v2(const plainroot_gfx_vulkan_frame_v2& frame,
           source.base.type == PLAINROOT_RENDER_COMMAND_GRADIENT_ELLIPSE ||
           source.base.type == PLAINROOT_RENDER_COMMAND_CONVEX_POLYGON ||
           source.base.type == PLAINROOT_RENDER_COMMAND_ARC ||
-          source.base.type == PLAINROOT_RENDER_COMMAND_WAVY_LINE)
+          source.base.type == PLAINROOT_RENDER_COMMAND_WAVY_LINE ||
+          source.base.type == PLAINROOT_RENDER_COMMAND_POLYLINE)
         replacement.push_back(std::move(prepared));
     }
   } catch (...) {
@@ -1960,12 +2041,141 @@ bool VulkanRenderer::create_solid_resources(OutputFrame& output,
   pipeline_info.renderPass = output.render_pass;
   result = vkCreateGraphicsPipelines(context_.device(), VK_NULL_HANDLE, 1, &pipeline_info,
                                       nullptr, &output.solid_pipeline);
+  if (result != VK_SUCCESS) {
+    vkDestroyShaderModule(context_.device(), fragment_module, nullptr);
+    vkDestroyShaderModule(context_.device(), vertex_module, nullptr);
+    fail(error, "vkCreateGraphicsPipelines", result);
+    return false;
+  }
+
+  std::vector<std::uint32_t> stroke_vertex_code;
+  std::vector<std::uint32_t> stroke_fragment_code;
+  if (!read_shader("stroke.vert.spv", &stroke_vertex_code, error) ||
+      !read_shader("stroke.frag.spv", &stroke_fragment_code, error)) {
+    vkDestroyShaderModule(context_.device(), fragment_module, nullptr);
+    vkDestroyShaderModule(context_.device(), vertex_module, nullptr);
+    return false;
+  }
+  VkShaderModuleCreateInfo stroke_vertex_info{
+      VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO};
+  stroke_vertex_info.codeSize = stroke_vertex_code.size() * sizeof(std::uint32_t);
+  stroke_vertex_info.pCode = stroke_vertex_code.data();
+  VkShaderModule stroke_vertex_module = VK_NULL_HANDLE;
+  result = vkCreateShaderModule(context_.device(), &stroke_vertex_info, nullptr,
+                                &stroke_vertex_module);
+  if (result != VK_SUCCESS) {
+    vkDestroyShaderModule(context_.device(), fragment_module, nullptr);
+    vkDestroyShaderModule(context_.device(), vertex_module, nullptr);
+    fail(error, "vkCreateShaderModule", result);
+    return false;
+  }
+  VkShaderModuleCreateInfo stroke_fragment_info{
+      VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO};
+  stroke_fragment_info.codeSize =
+      stroke_fragment_code.size() * sizeof(std::uint32_t);
+  stroke_fragment_info.pCode = stroke_fragment_code.data();
+  VkShaderModule stroke_fragment_module = VK_NULL_HANDLE;
+  result = vkCreateShaderModule(context_.device(), &stroke_fragment_info, nullptr,
+                                &stroke_fragment_module);
+  if (result != VK_SUCCESS) {
+    vkDestroyShaderModule(context_.device(), stroke_vertex_module, nullptr);
+    vkDestroyShaderModule(context_.device(), fragment_module, nullptr);
+    vkDestroyShaderModule(context_.device(), vertex_module, nullptr);
+    fail(error, "vkCreateShaderModule", result);
+    return false;
+  }
+  VkPipelineLayoutCreateInfo stroke_layout_info{
+      VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO};
+  result = vkCreatePipelineLayout(context_.device(), &stroke_layout_info, nullptr,
+                                  &output.stroke_pipeline_layout);
+  if (result != VK_SUCCESS) {
+    vkDestroyShaderModule(context_.device(), stroke_fragment_module, nullptr);
+    vkDestroyShaderModule(context_.device(), stroke_vertex_module, nullptr);
+    vkDestroyShaderModule(context_.device(), fragment_module, nullptr);
+    vkDestroyShaderModule(context_.device(), vertex_module, nullptr);
+    fail(error, "vkCreatePipelineLayout", result);
+    return false;
+  }
+  VkPipelineShaderStageCreateInfo stroke_stages[2] = {
+      {VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO, nullptr, 0,
+       VK_SHADER_STAGE_VERTEX_BIT, stroke_vertex_module, "main", nullptr},
+      {VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO, nullptr, 0,
+       VK_SHADER_STAGE_FRAGMENT_BIT, stroke_fragment_module, "main", nullptr}};
+  VkVertexInputBindingDescription stroke_binding{
+      0, sizeof(StrokeVertex), VK_VERTEX_INPUT_RATE_VERTEX};
+  VkVertexInputAttributeDescription stroke_attributes[2] = {
+      {0, 0, VK_FORMAT_R32G32_SFLOAT,
+       static_cast<std::uint32_t>(offsetof(StrokeVertex, position))},
+      {1, 0, VK_FORMAT_R32G32B32A32_SFLOAT,
+       static_cast<std::uint32_t>(offsetof(StrokeVertex, color))}};
+  VkPipelineVertexInputStateCreateInfo stroke_vertex_input{
+      VK_STRUCTURE_TYPE_PIPELINE_VERTEX_INPUT_STATE_CREATE_INFO};
+  stroke_vertex_input.vertexBindingDescriptionCount = 1;
+  stroke_vertex_input.pVertexBindingDescriptions = &stroke_binding;
+  stroke_vertex_input.vertexAttributeDescriptionCount = 2;
+  stroke_vertex_input.pVertexAttributeDescriptions = stroke_attributes;
+  VkPipelineInputAssemblyStateCreateInfo stroke_assembly{
+      VK_STRUCTURE_TYPE_PIPELINE_INPUT_ASSEMBLY_STATE_CREATE_INFO};
+  stroke_assembly.topology = VK_PRIMITIVE_TOPOLOGY_TRIANGLE_STRIP;
+  VkGraphicsPipelineCreateInfo stroke_pipeline_info{
+      VK_STRUCTURE_TYPE_GRAPHICS_PIPELINE_CREATE_INFO};
+  stroke_pipeline_info.stageCount = 2;
+  stroke_pipeline_info.pStages = stroke_stages;
+  stroke_pipeline_info.pVertexInputState = &stroke_vertex_input;
+  stroke_pipeline_info.pInputAssemblyState = &stroke_assembly;
+  stroke_pipeline_info.pViewportState = &viewport_state;
+  stroke_pipeline_info.pRasterizationState = &rasterization;
+  stroke_pipeline_info.pMultisampleState = &multisample;
+  stroke_pipeline_info.pColorBlendState = &blend;
+  stroke_pipeline_info.pDynamicState = &dynamic;
+  stroke_pipeline_info.layout = output.stroke_pipeline_layout;
+  stroke_pipeline_info.renderPass = output.render_pass;
+  result = vkCreateGraphicsPipelines(context_.device(), VK_NULL_HANDLE, 1,
+                                      &stroke_pipeline_info, nullptr,
+                                      &output.stroke_pipeline);
+  vkDestroyShaderModule(context_.device(), stroke_fragment_module, nullptr);
+  vkDestroyShaderModule(context_.device(), stroke_vertex_module, nullptr);
   vkDestroyShaderModule(context_.device(), fragment_module, nullptr);
   vkDestroyShaderModule(context_.device(), vertex_module, nullptr);
   if (result != VK_SUCCESS) {
     fail(error, "vkCreateGraphicsPipelines", result);
     return false;
   }
+  VkBufferCreateInfo stroke_buffer_info{VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO};
+  stroke_buffer_info.size = 1024 * 1024;
+  stroke_buffer_info.usage = VK_BUFFER_USAGE_VERTEX_BUFFER_BIT;
+  stroke_buffer_info.sharingMode = VK_SHARING_MODE_EXCLUSIVE;
+  result = vkCreateBuffer(context_.device(), &stroke_buffer_info, nullptr,
+                          &output.stroke_vertex_buffer);
+  if (result != VK_SUCCESS) {
+    fail(error, "vkCreateBuffer", result);
+    return false;
+  }
+  VkMemoryRequirements stroke_memory_requirements{};
+  vkGetBufferMemoryRequirements(context_.device(), output.stroke_vertex_buffer,
+                                &stroke_memory_requirements);
+  VkMemoryAllocateInfo stroke_allocation{VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO};
+  stroke_allocation.allocationSize = stroke_memory_requirements.size;
+  stroke_allocation.memoryTypeIndex = find_memory_type(
+      context_.physical_device(), stroke_memory_requirements.memoryTypeBits,
+      VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT);
+  result = vkAllocateMemory(context_.device(), &stroke_allocation, nullptr,
+                            &output.stroke_vertex_memory);
+  if (result != VK_SUCCESS) {
+    fail(error, "vkAllocateMemory", result);
+    return false;
+  }
+  result = vkBindBufferMemory(context_.device(), output.stroke_vertex_buffer,
+                              output.stroke_vertex_memory, 0);
+  if (result == VK_SUCCESS)
+    result = vkMapMemory(context_.device(), output.stroke_vertex_memory, 0,
+                         stroke_memory_requirements.size, 0,
+                         &output.stroke_vertex_mapping);
+  if (result != VK_SUCCESS) {
+    fail(error, "vkMapMemory", result);
+    return false;
+  }
+  output.stroke_vertex_capacity = stroke_memory_requirements.size;
   return true;
 }
 
@@ -2335,8 +2545,12 @@ bool VulkanRenderer::create_image_resources(OutputFrame& output,
 
 bool VulkanRenderer::render_output(OutputFrame& output, std::string* error) {
   output.frame_submitted = false;
+  const auto fence_wait_started = std::chrono::steady_clock::now();
   VkResult result = vkWaitForFences(context_.device(), 1, &output.in_flight, VK_TRUE,
                                     std::numeric_limits<std::uint64_t>::max());
+  record_profile(ProfileStage::fence_wait,
+      std::chrono::duration<double, std::milli>(
+          std::chrono::steady_clock::now() - fence_wait_started).count());
   if (result != VK_SUCCESS) {
     fail(error, "vkWaitForFences", result);
     return false;
@@ -2410,6 +2624,7 @@ bool VulkanRenderer::render_output(OutputFrame& output, std::string* error) {
     retire_acquired_image();
     return false;
   }
+  ProfileTimer command_recording(ProfileStage::command_recording);
   bool texture_upload_recorded = false;
   if (output.image != nullptr || output.solid_pipeline != VK_NULL_HANDLE) {
     if (output.image != nullptr && !output.texture_uploaded) {
@@ -2599,6 +2814,114 @@ bool VulkanRenderer::render_output(OutputFrame& output, std::string* error) {
       vkCmdDraw(output.command_buffer, 6, 1, 0, 0);
       vkCmdSetScissor(output.command_buffer, 0, 1, &scissor);
     };
+    struct PolylineDraw {
+      std::uint32_t first_vertex{};
+      std::uint32_t vertex_count{};
+      bool has_clip{};
+      int clip_x{};
+      int clip_y{};
+      int clip_width{};
+      int clip_height{};
+    };
+    std::vector<StrokeVertex> polyline_vertices;
+    std::vector<PolylineDraw> polyline_draws;
+    polyline_vertices.reserve(1024);
+    polyline_draws.reserve(8);
+    const auto append_polyline = [&](const PreparedCommand& prepared) {
+      const auto& command = prepared.command;
+      const std::size_t point_count = command.bar_count;
+      if (point_count < 2 ||
+          prepared.owned_spectrum.size() != point_count * 6 ||
+          output.stroke_vertex_mapping == nullptr ||
+          output.stroke_pipeline == VK_NULL_HANDLE)
+        return;
+      const auto first_vertex = polyline_vertices.size();
+      polyline_vertices.reserve(first_vertex + point_count * 2);
+      const float half_width = command.corner_radius * 0.5F;
+      const auto point_xy = [&](std::size_t index) {
+        const auto offset = index * 6;
+        return std::array<float, 2>{
+            command.x + static_cast<float>(prepared.owned_spectrum[offset]),
+            command.y + static_cast<float>(prepared.owned_spectrum[offset + 1])};
+      };
+      for (std::size_t index = 0; index < point_count; ++index) {
+        const auto point = point_xy(index);
+        std::array<float, 2> offset_normal{};
+        if (index == 0 || index + 1 == point_count) {
+          const auto other = point_xy(index == 0 ? 1 : index - 1);
+          const float dx = index == 0 ? other[0] - point[0] : point[0] - other[0];
+          const float dy = index == 0 ? other[1] - point[1] : point[1] - other[1];
+          const float length = std::max(0.001F, std::hypot(dx, dy));
+          offset_normal = {-dy / length * half_width,
+                           dx / length * half_width};
+        } else {
+          const auto previous = point_xy(index - 1);
+          const auto next = point_xy(index + 1);
+          const float dx0 = point[0] - previous[0];
+          const float dy0 = point[1] - previous[1];
+          const float dx1 = next[0] - point[0];
+          const float dy1 = next[1] - point[1];
+          const float length0 = std::max(0.001F, std::hypot(dx0, dy0));
+          const float length1 = std::max(0.001F, std::hypot(dx1, dy1));
+          const float n0x = -dy0 / length0;
+          const float n0y = dx0 / length0;
+          const float n1x = -dy1 / length1;
+          const float n1y = dx1 / length1;
+          float mx = n0x + n1x;
+          float my = n0y + n1y;
+          const float miter_length = std::max(0.001F, std::hypot(mx, my));
+          mx /= miter_length;
+          my /= miter_length;
+          const float denominator = std::max(0.25F, std::abs(mx * n1x + my * n1y));
+          const float miter = std::min(half_width / denominator,
+                                       half_width * 4.0F);
+          offset_normal = {mx * miter, my * miter};
+        }
+        const auto color_offset = index * 6 + 2;
+        for (int side = 0; side < 2; ++side) {
+          const float direction = side == 0 ? 1.0F : -1.0F;
+          StrokeVertex vertex{};
+          const float px = point[0] + offset_normal[0] * direction;
+          const float py = point[1] + offset_normal[1] * direction;
+          vertex.position[0] = 2.0F * px / output.extent.width - 1.0F;
+          vertex.position[1] = 2.0F * py / output.extent.height - 1.0F;
+          for (std::size_t component = 0; component < 4; ++component)
+            vertex.color[component] = static_cast<float>(
+                prepared.owned_spectrum[color_offset + component]);
+          polyline_vertices.push_back(vertex);
+        }
+      }
+      const auto vertex_count = polyline_vertices.size() - first_vertex;
+      if (polyline_vertices.size() * sizeof(StrokeVertex) >
+          output.stroke_vertex_capacity) {
+        polyline_vertices.resize(first_vertex);
+        return;
+      }
+      polyline_draws.push_back({static_cast<std::uint32_t>(first_vertex),
+          static_cast<std::uint32_t>(vertex_count), command.has_clip,
+          command.clip_x, command.clip_y, command.clip_width,
+          command.clip_height});
+    };
+    const auto flush_polylines = [&]() {
+      if (polyline_vertices.empty()) return;
+      std::memcpy(output.stroke_vertex_mapping, polyline_vertices.data(),
+                  polyline_vertices.size() * sizeof(StrokeVertex));
+      vkCmdBindPipeline(output.command_buffer, VK_PIPELINE_BIND_POINT_GRAPHICS,
+                        output.stroke_pipeline);
+      const VkDeviceSize offset = 0;
+      vkCmdBindVertexBuffers(output.command_buffer, 0, 1,
+                             &output.stroke_vertex_buffer, &offset);
+      for (const auto& draw : polyline_draws) {
+        if (set_draw_scissor(draw.has_clip, draw.clip_x, draw.clip_y,
+                             draw.clip_width, draw.clip_height))
+          continue;
+        vkCmdDraw(output.command_buffer, draw.vertex_count, 1,
+                  draw.first_vertex, 0);
+      }
+      vkCmdSetScissor(output.command_buffer, 0, 1, &scissor);
+      polyline_vertices.clear();
+      polyline_draws.clear();
+    };
     const auto draw_polygon = [&](const PreparedCommand& prepared) {
       const auto& command = prepared.command;
       std::vector<std::array<float, 2>> mesh;
@@ -2649,10 +2972,14 @@ bool VulkanRenderer::render_output(OutputFrame& output, std::string* error) {
         if (!command_targets_output(command, output) ||
             command.type == PLAINROOT_RENDER_COMMAND_CLEAR_COLOR)
           continue;
+        if (command.type != PLAINROOT_RENDER_COMMAND_POLYLINE)
+          flush_polylines();
         if (command.type == PLAINROOT_RENDER_COMMAND_IMAGE) {
           draw_image(prepared);
         } else if (command.type == PLAINROOT_RENDER_COMMAND_CONVEX_POLYGON) {
           if (draw_rectangles) draw_polygon(prepared);
+        } else if (command.type == PLAINROOT_RENDER_COMMAND_POLYLINE) {
+          if (draw_rectangles) append_polyline(prepared);
         } else if (command.type == PLAINROOT_RENDER_COMMAND_RECTANGLE ||
                    command.type == PLAINROOT_RENDER_COMMAND_ELLIPSE ||
                    command.type == PLAINROOT_RENDER_COMMAND_ARC ||
@@ -2666,6 +2993,7 @@ bool VulkanRenderer::render_output(OutputFrame& output, std::string* error) {
           draw_text_quads(prepared.text_quads);
         }
       }
+      flush_polylines();
     };
     if (output.image != nullptr) {
       vkCmdBindPipeline(output.command_buffer, VK_PIPELINE_BIND_POINT_GRAPHICS,
@@ -2720,6 +3048,7 @@ bool VulkanRenderer::render_output(OutputFrame& output, std::string* error) {
     }
     vkCmdEndRenderPass(output.command_buffer);
     result = vkEndCommandBuffer(output.command_buffer);
+    command_recording.finish();
     if (result != VK_SUCCESS) {
       fail(error, "vkEndCommandBuffer", result);
       retire_acquired_image();
@@ -2740,7 +3069,11 @@ bool VulkanRenderer::render_output(OutputFrame& output, std::string* error) {
     submit.pCommandBuffers = &output.command_buffer;
     submit.signalSemaphoreCount = 1;
     submit.pSignalSemaphores = &output.render_finished[image_index];
+    auto queue_started = std::chrono::steady_clock::now();
     result = vkQueueSubmit(context_.queue(), 1, &submit, output.in_flight);
+    record_profile(ProfileStage::queue_submit,
+        std::chrono::duration<double, std::milli>(
+            std::chrono::steady_clock::now() - queue_started).count());
     if (result != VK_SUCCESS) {
       fail(error, "vkQueueSubmit", result);
       retire_acquired_image();
@@ -2756,7 +3089,11 @@ bool VulkanRenderer::render_output(OutputFrame& output, std::string* error) {
     present.swapchainCount = 1;
     present.pSwapchains = &output.swapchain;
     present.pImageIndices = &image_index;
+    queue_started = std::chrono::steady_clock::now();
     result = vkQueuePresentKHR(context_.queue(), &present);
+    record_profile(ProfileStage::present,
+        std::chrono::duration<double, std::milli>(
+            std::chrono::steady_clock::now() - queue_started).count());
     if (result != VK_SUCCESS && result != VK_SUBOPTIMAL_KHR &&
         result != VK_ERROR_OUT_OF_DATE_KHR) {
       fail(error, "vkQueuePresentKHR", result);
@@ -2821,6 +3158,7 @@ bool VulkanRenderer::render_output(OutputFrame& output, std::string* error) {
                        VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT, 0, 0, nullptr, 0,
                        nullptr, 1, &to_present);
   result = vkEndCommandBuffer(output.command_buffer);
+  command_recording.finish();
   if (result != VK_SUCCESS) {
     fail(error, "vkEndCommandBuffer", result);
     retire_acquired_image();
@@ -2841,7 +3179,11 @@ bool VulkanRenderer::render_output(OutputFrame& output, std::string* error) {
   submit.pCommandBuffers = &output.command_buffer;
   submit.signalSemaphoreCount = 1;
   submit.pSignalSemaphores = &output.render_finished[image_index];
+  auto queue_started = std::chrono::steady_clock::now();
   result = vkQueueSubmit(context_.queue(), 1, &submit, output.in_flight);
+  record_profile(ProfileStage::queue_submit,
+      std::chrono::duration<double, std::milli>(
+          std::chrono::steady_clock::now() - queue_started).count());
   if (result != VK_SUCCESS) {
     fail(error, "vkQueueSubmit", result);
     retire_acquired_image();
@@ -2856,7 +3198,11 @@ bool VulkanRenderer::render_output(OutputFrame& output, std::string* error) {
   present.swapchainCount = 1;
   present.pSwapchains = &output.swapchain;
   present.pImageIndices = &image_index;
+  queue_started = std::chrono::steady_clock::now();
   result = vkQueuePresentKHR(context_.queue(), &present);
+  record_profile(ProfileStage::present,
+      std::chrono::duration<double, std::milli>(
+          std::chrono::steady_clock::now() - queue_started).count());
   if (result != VK_SUCCESS && result != VK_SUBOPTIMAL_KHR &&
       result != VK_ERROR_OUT_OF_DATE_KHR) {
     fail(error, "vkQueuePresentKHR", result);
@@ -2898,6 +3244,18 @@ void VulkanRenderer::destroy_output_frame(OutputFrame& output) {
       vkDestroyFramebuffer(context_.device(), framebuffer, nullptr);
   for (const auto view : output.swapchain_views)
     if (view != VK_NULL_HANDLE) vkDestroyImageView(context_.device(), view, nullptr);
+  if (output.stroke_vertex_mapping != nullptr &&
+      output.stroke_vertex_memory != VK_NULL_HANDLE)
+    vkUnmapMemory(context_.device(), output.stroke_vertex_memory);
+  if (output.stroke_vertex_buffer != VK_NULL_HANDLE)
+    vkDestroyBuffer(context_.device(), output.stroke_vertex_buffer, nullptr);
+  if (output.stroke_vertex_memory != VK_NULL_HANDLE)
+    vkFreeMemory(context_.device(), output.stroke_vertex_memory, nullptr);
+  if (output.stroke_pipeline != VK_NULL_HANDLE)
+    vkDestroyPipeline(context_.device(), output.stroke_pipeline, nullptr);
+  if (output.stroke_pipeline_layout != VK_NULL_HANDLE)
+    vkDestroyPipelineLayout(context_.device(), output.stroke_pipeline_layout,
+                            nullptr);
   if (output.pipeline != VK_NULL_HANDLE)
     vkDestroyPipeline(context_.device(), output.pipeline, nullptr);
   if (output.solid_pipeline != VK_NULL_HANDLE)
