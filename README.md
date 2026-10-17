@@ -101,19 +101,48 @@ Run the renderer tests with:
 meson test -C builddir --print-errorlogs
 ```
 
-The shape-frame rendering test is enabled when Wayland client development
-files, wayland-protocols, wayland-scanner, and a C compiler are available. It
-opens a temporary toplevel and presents every shape variation in a separate
-frame, waiting for a compositor frame callback each time. It is skipped when
-no Wayland session is available.
-
 The renderer regression tests use deterministic Vulkan entry-point doubles to
 exercise delayed uploads and draws, failed queue submission, device loss,
 identical frames, scale invalidation, target snapshots, and polyline recording.
 They run without a GPU or compositor. The context tests cover optional
 presentation-fence extension dependencies and unsupported-feature fallback.
-The Wayland test separately exercises actual surface creation and presentation
-on the selected graphics driver.
+
+The `pixels` suite runs production shaders and renderer code against a ring of
+three real RGBA8 Vulkan images, then copies rendered pixels into host memory.
+It checks interleaved strokes and painter order, deletion damage across image
+reuse, translucent premultiplied composition, glyph coverage and fractional
+sampling, partial/full arcs, and linear/radial waves. Its original tiny BDF
+fixture avoids dependence on installed fonts. Acquisition and presentation
+are modeled with real queue semaphore operations; the image, upload, drawing,
+synchronization, and readback operations use the actual driver. Vulkan instance
+or device unavailability skips these tests; rendering or pixel failures fail.
+This is private test support, not an exported offscreen-rendering API.
+
+The `wayland` suite is built when Wayland client development files,
+wayland-protocols, wayland-scanner, and a C compiler are available. It opens a
+temporary toplevel, presents every shape variation, then separately exercises
+12 resizes and three native surface replacements. It verifies stale generation
+rejection and temporary-unavailability/retry results while a target is absent.
+Presentation and reconciliation retry under deadlines, with a compositor frame
+callback required after each frame. Native surfaces are replaced only after
+reconciliation has released their Vulkan surfaces and swapchains. These tests
+skip without a Wayland session and run serially to avoid competing test windows.
+They do not automate compositor minimization or hardware surface loss.
+
+Run individual integration suites or the optional Mesa software-driver setup:
+
+```sh
+meson test -C builddir --suite pixels --print-errorlogs
+meson test -C builddir --suite wayland --print-errorlogs
+meson test -C builddir --setup lavapipe --print-errorlogs
+```
+
+The `lavapipe` setup is registered when its architecture-specific ICD manifest
+exists under `/usr/share/vulkan/icd.d`. Elsewhere, select an installed driver
+with `VK_DRIVER_FILES`. The ordinary setup retains the system's driver selection.
+A passing real-driver suite establishes the tested pixel and lifecycle cases;
+it does not establish validation-layer cleanliness. The Khronos validation
+layer must be installed separately before making that claim.
 
 Meson installs the shared library, public headers, pkg-config metadata, and
 SPIR-V shaders under `share/plainroot-gfx-vulkan/shaders`. Consumers should

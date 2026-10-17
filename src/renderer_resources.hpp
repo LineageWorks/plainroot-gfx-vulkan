@@ -48,6 +48,8 @@ struct VulkanRenderer::OutputFrame {
   VkSurfaceKHR surface = VK_NULL_HANDLE;
   VkSwapchainKHR swapchain = VK_NULL_HANDLE;
   VkFormat format = VK_FORMAT_UNDEFINED;
+  // Private offscreen fixtures use a transfer layout; real targets present.
+  VkImageLayout final_layout = VK_IMAGE_LAYOUT_PRESENT_SRC_KHR;
   VkExtent2D extent{};
   std::vector<VkImage> images;
   std::vector<bool> initialized;

@@ -1,0 +1,380 @@
+// Real Vulkan resources, shaders, draws and readback. Only WSI acquisition and
+// presentation are replaced: ordinary images form a three-image ring. The
+// separate Wayland integration test exercises actual WSI and surface lifetime.
+#include "renderer_resources.hpp"
+
+#include <algorithm>
+#include <array>
+#include <chrono>
+#include <cmath>
+#include <cstdio>
+#include <cstring>
+#include <stdexcept>
+#include <string_view>
+
+namespace {
+VkQueue test_queue{};
+std::uint32_t next_image = 0;
+std::uint32_t presented_image = 0;
+constexpr std::uint32_t image_count = 3;
+constexpr std::uint32_t side = 128;
+
+void require(bool condition, const std::string& message) {
+  if (!condition) throw std::runtime_error(message);
+}
+void check(VkResult result, const char* operation) {
+  require(result == VK_SUCCESS,
+          std::string(operation) + ": VkResult " + std::to_string(result));
+}
+} // namespace
+
+extern "C" {
+VKAPI_ATTR VkResult VKAPI_CALL vkAcquireNextImageKHR(
+    VkDevice, VkSwapchainKHR, std::uint64_t, VkSemaphore semaphore,
+    VkFence fence, std::uint32_t* index) {
+  *index = next_image++ % image_count;
+  VkSubmitInfo signal{};
+  signal.sType = VK_STRUCTURE_TYPE_SUBMIT_INFO;
+  signal.signalSemaphoreCount = 1;
+  signal.pSignalSemaphores = &semaphore;
+  return vkQueueSubmit(test_queue, 1, &signal, fence);
+}
+VKAPI_ATTR VkResult VKAPI_CALL vkQueuePresentKHR(
+    VkQueue queue, const VkPresentInfoKHR* info) {
+  presented_image = info->pImageIndices[0];
+  VkFence fence{};
+  for (auto* p = static_cast<const VkBaseInStructure*>(info->pNext);
+       p != nullptr; p = p->pNext) {
+    if (p->sType == VK_STRUCTURE_TYPE_SWAPCHAIN_PRESENT_FENCE_INFO_KHR)
+      fence = reinterpret_cast<const VkSwapchainPresentFenceInfoKHR*>(p)->pFences[0];
+  }
+  const VkPipelineStageFlags stage = VK_PIPELINE_STAGE_ALL_COMMANDS_BIT;
+  VkSubmitInfo wait{};
+  wait.sType = VK_STRUCTURE_TYPE_SUBMIT_INFO;
+  wait.waitSemaphoreCount = info->waitSemaphoreCount;
+  wait.pWaitSemaphores = info->pWaitSemaphores;
+  wait.pWaitDstStageMask = &stage;
+  return vkQueueSubmit(queue, 1, &wait, fence);
+}
+}
+
+namespace plainroot::graphics {
+struct RendererPixelTest {
+  VulkanRenderer renderer{{}, {}, {}};
+  std::array<VkImage, image_count> images{};
+  std::array<VkDeviceMemory, image_count> image_memory{};
+  VkBuffer read_buffer{};
+  VkDeviceMemory read_memory{};
+  VkCommandBuffer copy_command{};
+  VkFence copy_fence{};
+  std::vector<std::uint8_t> pixels;
+  std::string error;
+
+  ~RendererPixelTest() {
+    const auto device = renderer.context_.device();
+    if (!device) return;
+    renderer.context_.wait_idle();
+    for (auto& output : renderer.outputs_) renderer.destroy_output_frame(*output);
+    renderer.outputs_.clear();
+    if (copy_fence) vkDestroyFence(device, copy_fence, nullptr);
+    if (read_buffer) vkDestroyBuffer(device, read_buffer, nullptr);
+    if (read_memory) vkFreeMemory(device, read_memory, nullptr);
+    for (std::size_t i = 0; i < image_count; ++i) {
+      if (images[i]) vkDestroyImage(device, images[i], nullptr);
+      if (image_memory[i]) vkFreeMemory(device, image_memory[i], nullptr);
+    }
+    // The renderer destroys its atlas/uploads before the context and command pool.
+  }
+
+  std::uint32_t memory_type(std::uint32_t bits, VkMemoryPropertyFlags flags) {
+    VkPhysicalDeviceMemoryProperties properties{};
+    vkGetPhysicalDeviceMemoryProperties(renderer.context_.physical_device(), &properties);
+    for (std::uint32_t i = 0; i < properties.memoryTypeCount; ++i)
+      if ((bits & (1u << i)) && (properties.memoryTypes[i].propertyFlags & flags) == flags)
+        return i;
+    throw std::runtime_error("required Vulkan memory type is unavailable");
+  }
+  void allocate(const VkMemoryRequirements& requirements,
+                VkMemoryPropertyFlags flags, VkDeviceMemory* memory) {
+    VkMemoryAllocateInfo info{};
+    info.sType = VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO;
+    info.allocationSize = requirements.size;
+    info.memoryTypeIndex = memory_type(requirements.memoryTypeBits, flags);
+    check(vkAllocateMemory(renderer.context_.device(), &info, nullptr, memory), "allocate");
+  }
+  bool initialize() {
+    auto& context = renderer.context_;
+    // Capability failures skip the real-GPU tests; failures after device setup fail.
+    if (!context.create_instance({VK_KHR_SURFACE_EXTENSION_NAME}, &error) ||
+        !context.select_device({}, &error) || !context.create_device(&error)) {
+      std::fprintf(stderr, "Vulkan pixel test unavailable: %s\n", error.c_str());
+      return false;
+    }
+    require(context.create_command_pool(&error), error);
+    test_queue = context.queue();
+    VkPhysicalDeviceProperties properties{};
+    vkGetPhysicalDeviceProperties(context.physical_device(), &properties);
+    std::printf("Pixel test device: %s; presentation fences: %s\n",
+                properties.deviceName, context.has_present_fences() ? "yes" : "no");
+    renderer.font_paths_ = {PLAINROOT_TEST_FONT_PATH};
+    require(renderer.create_text_atlas(&error), error);
+    auto out = std::make_unique<VulkanRenderer::OutputFrame>();
+    auto& output = *out;
+    renderer.outputs_.push_back(std::move(out));
+    output.global_name = output.generation = output.surface_generation = 1;
+    output.extent = {side, side};
+    output.target_width = output.target_height = side;
+    output.format = VK_FORMAT_R8G8B8A8_UNORM;
+    output.final_layout = VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL;
+    output.transparent_target = true;
+    output.initialized.assign(image_count, false);
+    output.image_damage.resize(image_count);
+    output.render_finished.resize(image_count);
+    const auto device = context.device();
+    VkSemaphoreCreateInfo semaphore{};
+    semaphore.sType = VK_STRUCTURE_TYPE_SEMAPHORE_CREATE_INFO;
+    check(vkCreateSemaphore(device, &semaphore, nullptr, &output.image_available), "acquire semaphore");
+    VkFenceCreateInfo fence{};
+    fence.sType = VK_STRUCTURE_TYPE_FENCE_CREATE_INFO;
+    check(vkCreateFence(device, &fence, nullptr, &output.in_flight), "draw fence");
+    check(vkCreateFence(device, &fence, nullptr, &copy_fence), "copy fence");
+    VkCommandBufferAllocateInfo command{};
+    command.sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_ALLOCATE_INFO;
+    command.commandPool = context.command_pool();
+    command.level = VK_COMMAND_BUFFER_LEVEL_PRIMARY;
+    command.commandBufferCount = 1;
+    check(vkAllocateCommandBuffers(device, &command, &output.command_buffer), "draw command");
+    check(vkAllocateCommandBuffers(device, &command, &copy_command), "copy command");
+    for (std::size_t i = 0; i < image_count; ++i) {
+      VkImageCreateInfo info{};
+      info.sType = VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO;
+      info.imageType = VK_IMAGE_TYPE_2D;
+      info.format = output.format;
+      info.extent = {side, side, 1};
+      info.mipLevels = info.arrayLayers = 1;
+      info.samples = VK_SAMPLE_COUNT_1_BIT;
+      info.tiling = VK_IMAGE_TILING_OPTIMAL;
+      info.usage = VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT |
+                   VK_IMAGE_USAGE_TRANSFER_DST_BIT | VK_IMAGE_USAGE_TRANSFER_SRC_BIT;
+      info.sharingMode = VK_SHARING_MODE_EXCLUSIVE;
+      check(vkCreateImage(device, &info, nullptr, &images[i]), "target image");
+      VkMemoryRequirements requirements{};
+      vkGetImageMemoryRequirements(device, images[i], &requirements);
+      allocate(requirements, VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT, &image_memory[i]);
+      check(vkBindImageMemory(device, images[i], image_memory[i], 0), "bind target");
+      check(vkCreateSemaphore(device, &semaphore, nullptr, &output.render_finished[i]), "present semaphore");
+    }
+    output.images.assign(images.begin(), images.end());
+    require(renderer.create_solid_resources(output, &error), error);
+    require(renderer.create_text_resources(output, &error), error);
+    VkBufferCreateInfo buffer{};
+    buffer.sType = VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO;
+    buffer.size = side * side * 4;
+    buffer.usage = VK_BUFFER_USAGE_TRANSFER_DST_BIT;
+    buffer.sharingMode = VK_SHARING_MODE_EXCLUSIVE;
+    check(vkCreateBuffer(device, &buffer, nullptr, &read_buffer), "readback buffer");
+    VkMemoryRequirements requirements{};
+    vkGetBufferMemoryRequirements(device, read_buffer, &requirements);
+    allocate(requirements, VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT |
+                           VK_MEMORY_PROPERTY_HOST_COHERENT_BIT, &read_memory);
+    check(vkBindBufferMemory(device, read_buffer, read_memory, 0), "bind readback");
+    renderer.ready_ = true;
+    return true;
+  }
+
+  void render(std::initializer_list<plainroot_render_command_v2> commands) {
+    auto* list = plainroot_render_command_list_v2_create();
+    require(list != nullptr, "command list allocation");
+    for (const auto& command : commands) {
+      if (!plainroot_render_command_list_v2_emit(list, &command)) {
+        plainroot_render_command_list_v2_destroy(list);
+        throw std::runtime_error("invalid pixel test command");
+      }
+    }
+    plainroot_gfx_vulkan_frame_v2 frame{};
+    frame.struct_size = sizeof(frame);
+    frame.target_id = frame.target_generation = 1;
+    frame.scale = 1;
+    frame.commands = list;
+    const bool submitted = renderer.submit_frame_v2(frame, &error);
+    plainroot_render_command_list_v2_destroy(list);
+    require(submitted, error);
+    bool presented = false;
+    const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(5);
+    do {
+      plainroot_gfx_vulkan_frame_result_v1 result{sizeof(result), 0};
+      require(renderer.render_frame(&result, &error), error);
+      check(renderer.context_.wait_idle(), "finish frame/uploads");
+      presented = result.flags & PLAINROOT_GFX_VULKAN_FRAME_RESULT_PRESENTED;
+    } while (!presented && std::chrono::steady_clock::now() < deadline);
+    require(presented, "pixel frame timed out");
+    readback();
+  }
+
+  void readback() {
+    const auto device = renderer.context_.device();
+    check(vkResetCommandBuffer(copy_command, 0), "reset readback");
+    VkCommandBufferBeginInfo begin{};
+    begin.sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO;
+    begin.flags = VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT;
+    check(vkBeginCommandBuffer(copy_command, &begin), "begin readback");
+    VkImageMemoryBarrier image{};
+    image.sType = VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER;
+    image.srcAccessMask = VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT;
+    image.dstAccessMask = VK_ACCESS_TRANSFER_READ_BIT;
+    image.oldLayout = image.newLayout = VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL;
+    image.srcQueueFamilyIndex = image.dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
+    image.image = images[presented_image];
+    image.subresourceRange = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1};
+    vkCmdPipelineBarrier(copy_command, VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT,
+        VK_PIPELINE_STAGE_TRANSFER_BIT, 0, 0, nullptr, 0, nullptr, 1, &image);
+    VkBufferImageCopy copy{};
+    copy.imageSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1};
+    copy.imageExtent = {side, side, 1};
+    vkCmdCopyImageToBuffer(copy_command, image.image, image.oldLayout, read_buffer, 1, &copy);
+    VkBufferMemoryBarrier host{};
+    host.sType = VK_STRUCTURE_TYPE_BUFFER_MEMORY_BARRIER;
+    host.srcAccessMask = VK_ACCESS_TRANSFER_WRITE_BIT;
+    host.dstAccessMask = VK_ACCESS_HOST_READ_BIT;
+    host.srcQueueFamilyIndex = host.dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
+    host.buffer = read_buffer;
+    host.size = VK_WHOLE_SIZE;
+    vkCmdPipelineBarrier(copy_command, VK_PIPELINE_STAGE_TRANSFER_BIT,
+        VK_PIPELINE_STAGE_HOST_BIT, 0, 0, nullptr, 1, &host, 0, nullptr);
+    check(vkEndCommandBuffer(copy_command), "end readback");
+    check(vkResetFences(device, 1, &copy_fence), "reset copy fence");
+    VkSubmitInfo submit{};
+    submit.sType = VK_STRUCTURE_TYPE_SUBMIT_INFO;
+    submit.commandBufferCount = 1;
+    submit.pCommandBuffers = &copy_command;
+    check(vkQueueSubmit(test_queue, 1, &submit, copy_fence), "submit readback");
+    check(vkWaitForFences(device, 1, &copy_fence, VK_TRUE, 5'000'000'000), "wait readback");
+    void* mapping{};
+    check(vkMapMemory(device, read_memory, 0, side * side * 4, 0, &mapping), "map readback");
+    pixels.resize(side * side * 4);
+    std::memcpy(pixels.data(), mapping, pixels.size());
+    vkUnmapMemory(device, read_memory);
+  }
+
+  void expect(unsigned x, unsigned y, std::array<int, 4> expected, int tolerance = 3) {
+    for (unsigned channel = 0; channel < 4; ++channel) {
+      const int actual = pixels[(y * side + x) * 4 + channel];
+      if (std::abs(actual - expected[channel]) > tolerance) {
+        throw std::runtime_error("pixel (" + std::to_string(x) + "," + std::to_string(y) +
+            ") channel " + std::to_string(channel) + ": expected " +
+            std::to_string(expected[channel]) + ", got " + std::to_string(actual));
+      }
+    }
+  }
+};
+} // namespace plainroot::graphics
+
+namespace {
+plainroot_render_command_v2 shape(unsigned type, float x, float y, float w, float h,
+                                  std::array<float, 4> color) {
+  plainroot_render_command_v2 command{};
+  command.struct_size = sizeof(command);
+  command.base.struct_size = sizeof(command.base);
+  command.base.type = type;
+  command.base.x = x; command.base.y = y;
+  command.base.width = w; command.base.height = h;
+  std::copy(color.begin(), color.end(), command.base.color);
+  return command;
+}
+void strokes(plainroot::graphics::RendererPixelTest& test) {
+  const double red[] = {8, 20, 1, 0, 0, 1, 112, 20, 1, 0, 0, 1};
+  const double blue[] = {8, 70, 0, 0, 1, 1, 112, 70, 0, 0, 1, 1};
+  auto a = shape(PLAINROOT_RENDER_COMMAND_POLYLINE, 0, 0, 120, 80, {1, 1, 1, 1});
+  a.base.corner_radius = 8; a.base.bar_count = 2;
+  a.base.spectrum = red; a.base.spectrum_count = std::size(red);
+  auto b = a; b.base.spectrum = blue;
+  const auto middle = shape(PLAINROOT_RENDER_COMMAND_RECTANGLE, 48, 10, 24, 80, {0, 1, 0, 1});
+  test.render({a, middle, b});
+  test.expect(20, 20, {255, 0, 0, 255});
+  test.expect(60, 20, {0, 255, 0, 255});
+  test.expect(60, 70, {0, 0, 255, 255});
+  test.expect(20, 70, {0, 0, 255, 255});
+  // Reuse every ring image: deleting strokes must erase the old geometry.
+  for (unsigned i = 0; i < image_count + 1; ++i) {
+    test.render({middle});
+    test.expect(20, 20, {0, 0, 0, 0});
+    test.expect(20, 70, {0, 0, 0, 0});
+    test.expect(60, 20, {0, 255, 0, 255});
+  }
+}
+void blending(plainroot::graphics::RendererPixelTest& test) {
+  const auto red = shape(PLAINROOT_RENDER_COMMAND_RECTANGLE, 8, 8, 80, 80, {1, 0, 0, .5F});
+  const auto blue = shape(PLAINROOT_RENDER_COMMAND_RECTANGLE, 40, 40, 80, 80, {0, 0, 1, .5F});
+  test.render({red, blue});
+  test.expect(20, 20, {128, 0, 0, 128});
+  test.expect(60, 60, {64, 0, 128, 192});
+  test.expect(100, 100, {0, 0, 128, 128});
+  test.expect(4, 4, {0, 0, 0, 0});
+}
+void glyphs(plainroot::graphics::RendererPixelTest& test) {
+  auto glyph = shape(PLAINROOT_RENDER_COMMAND_TEXT, 20, 25, 30, 16, {1, .5F, 0, .5F});
+  glyph.base.text = "I"; glyph.base.font_size = 8;
+  test.render({glyph});
+  test.expect(21, 22, {128, 64, 0, 128});
+  test.expect(18, 22, {0, 0, 0, 0});
+  test.expect(24, 22, {0, 0, 0, 0});
+  test.expect(21, 26, {0, 0, 0, 0});
+  test.expect(21, 21, {0, 0, 0, 0}); // A hole inside the bitmap, not its bounds.
+  glyph.base.x += .5F;
+  test.render({glyph});
+  // Linear atlas sampling at the edge gives half coverage before alpha blend.
+  test.expect(20, 22, {64, 32, 0, 64});
+}
+void arcs(plainroot::graphics::RendererPixelTest& test) {
+  auto arc = shape(PLAINROOT_RENDER_COMMAND_ARC, 16, 16, 96, 96, {1, 0, 0, 1});
+  arc.base.corner_radius = 8; arc.uv[0] = .75F; arc.uv[1] = .25F;
+  test.render({arc});
+  test.expect(95, 33, {255, 0, 0, 255});
+  test.expect(33, 33, {0, 0, 0, 0});
+  test.expect(64, 64, {0, 0, 0, 0});
+  test.expect(95, 95, {0, 0, 0, 0});
+  arc.uv[1] = 1;
+  test.render({arc});
+  test.expect(33, 95, {255, 0, 0, 255});
+  test.expect(64, 64, {0, 0, 0, 0});
+}
+void waves(plainroot::graphics::RendererPixelTest& test) {
+  auto wave = shape(PLAINROOT_RENDER_COMMAND_WAVY_LINE, 8, 16, 112, 32, {0, 1, 0, 1});
+  wave.base.corner_radius = 4; wave.base.bar_gap = 104;
+  wave.uv[0] = 8; wave.uv[3] = 1;
+  test.render({wave});
+  test.expect(36, 40, {0, 255, 0, 255}, 8);
+  test.expect(36, 32, {0, 0, 0, 0});
+  test.expect(88, 24, {0, 255, 0, 255}, 8);
+  wave.uv[1] = .5F;
+  test.render({wave});
+  test.expect(36, 24, {0, 255, 0, 255}, 8);
+  test.expect(36, 40, {0, 0, 0, 0});
+  // A radial wave with integer cycles: cardinal samples lie on the midline.
+  auto ring = shape(PLAINROOT_RENDER_COMMAND_ARC, 16, 16, 96, 96, {0, 0, 1, 1});
+  ring.base.corner_radius = 6; ring.base.bar_gap = 65;
+  ring.uv[1] = 1; ring.uv[2] = 8;
+  test.render({ring});
+  test.expect(101, 64, {0, 0, 255, 255}, 12);
+  test.expect(64, 64, {0, 0, 0, 0});
+  test.expect(110, 64, {0, 0, 0, 0});
+}
+} // namespace
+
+int main(int argc, char** argv) {
+  try {
+    plainroot::graphics::RendererPixelTest test;
+    if (!test.initialize()) return 77;
+    const std::string_view scenario = argc == 2 ? argv[1] : "";
+    if (scenario == "strokes") strokes(test);
+    else if (scenario == "blending") blending(test);
+    else if (scenario == "glyphs") glyphs(test);
+    else if (scenario == "arcs") arcs(test);
+    else if (scenario == "waves") waves(test);
+    else throw std::runtime_error("unknown pixel test scenario");
+    return 0;
+  } catch (const std::exception& error) {
+    std::fprintf(stderr, "Vulkan pixel test: %s\n", error.what());
+    return 1;
+  }
+}

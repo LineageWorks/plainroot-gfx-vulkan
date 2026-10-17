@@ -1,282 +1,202 @@
 #include "shape_test_commands.hpp"
+#include "wayland_test_window.hpp"
 
 #include <plainroot/gfx/vulkan.h>
-#include <wayland-client.h>
-#include <wayland-client-protocol.h>
 #include <vulkan/vulkan_wayland.h>
 
-#include "xdg-shell-client-protocol.h"
-
 #include <array>
-#include <algorithm>
-#include <cerrno>
-#include <cstdint>
+#include <chrono>
 #include <cstdio>
 #include <cstdlib>
-#include <cstring>
-#include <poll.h>
-#include <string>
+#include <memory>
+#include <stdexcept>
+#include <string_view>
 
 namespace {
-
-struct WaylandWindow {
-  wl_display* display = nullptr;
-  wl_registry* registry = nullptr;
-  wl_compositor* compositor = nullptr;
-  xdg_wm_base* wm_base = nullptr;
-  wl_surface* surface = nullptr;
-  xdg_surface* xdg_surface_proxy = nullptr;
-  xdg_toplevel* toplevel = nullptr;
-  std::uint32_t compositor_name = 0;
-  std::uint32_t wm_base_name = 0;
-  std::uint32_t width = 1280;
-  std::uint32_t height = 720;
-  bool configured = false;
-
-  ~WaylandWindow() {
-    if (toplevel != nullptr) xdg_toplevel_destroy(toplevel);
-    if (xdg_surface_proxy != nullptr) xdg_surface_destroy(xdg_surface_proxy);
-    if (surface != nullptr) wl_surface_destroy(surface);
-    if (wm_base != nullptr) xdg_wm_base_destroy(wm_base);
-    if (compositor != nullptr) wl_compositor_destroy(compositor);
-    if (registry != nullptr) wl_registry_destroy(registry);
-    if (display != nullptr) wl_display_disconnect(display);
-  }
-
-  bool initialize() {
-    display = wl_display_connect(nullptr);
-    if (display == nullptr) return false;
-    registry = wl_display_get_registry(display);
-    static const wl_registry_listener registry_listener = {
-        [](void* data, wl_registry* source, std::uint32_t name,
-           const char* interface, std::uint32_t version) {
-          auto& self = *static_cast<WaylandWindow*>(data);
-          if (std::strcmp(interface, wl_compositor_interface.name) == 0) {
-            self.compositor_name = name;
-            self.compositor = static_cast<wl_compositor*>(wl_registry_bind(
-                source, name, &wl_compositor_interface,
-                std::min(version, 4U)));
-          } else if (std::strcmp(interface, xdg_wm_base_interface.name) == 0) {
-            self.wm_base_name = name;
-            self.wm_base = static_cast<xdg_wm_base*>(wl_registry_bind(
-                source, name, &xdg_wm_base_interface, std::min(version, 1U)));
-          }
-        },
-        [](void*, wl_registry*, std::uint32_t) {}};
-    if (wl_registry_add_listener(registry, &registry_listener, this) != 0 ||
-        wl_display_roundtrip(display) < 0 || compositor == nullptr ||
-        wm_base == nullptr)
-      return false;
-
-    static const xdg_wm_base_listener wm_base_listener = {
-        [](void* data, xdg_wm_base* source, std::uint32_t serial) {
-          (void)data;
-          xdg_wm_base_pong(source, serial);
-        }};
-    if (xdg_wm_base_add_listener(wm_base, &wm_base_listener, this) != 0)
-      return false;
-    surface = wl_compositor_create_surface(compositor);
-    if (surface == nullptr) return false;
-    xdg_surface_proxy = xdg_wm_base_get_xdg_surface(wm_base, surface);
-    if (xdg_surface_proxy == nullptr) return false;
-    static const xdg_surface_listener xdg_surface_listener = {
-        [](void* data, xdg_surface* source, std::uint32_t serial) {
-          auto& self = *static_cast<WaylandWindow*>(data);
-          xdg_surface_ack_configure(source, serial);
-          self.configured = true;
-        }};
-    if (xdg_surface_add_listener(xdg_surface_proxy, &xdg_surface_listener, this) != 0)
-      return false;
-    toplevel = xdg_surface_get_toplevel(xdg_surface_proxy);
-    if (toplevel == nullptr) return false;
-    static const xdg_toplevel_listener toplevel_listener = {
-        [](void* data, xdg_toplevel*, std::int32_t width, std::int32_t height,
-           wl_array*) {
-          auto& self = *static_cast<WaylandWindow*>(data);
-          if (width > 0) self.width = static_cast<std::uint32_t>(width);
-          if (height > 0) self.height = static_cast<std::uint32_t>(height);
-        },
-        [](void*, xdg_toplevel*) {},
-        nullptr,
-        nullptr};
-    if (xdg_toplevel_add_listener(toplevel, &toplevel_listener, this) != 0)
-      return false;
-    xdg_toplevel_set_title(toplevel, "PlainrootDE Vulkan shape frame test");
-    xdg_toplevel_set_app_id(toplevel, "org.plainroot.GfxVulkanShapeTest");
-    wl_surface_commit(surface);
-    if (wl_display_flush(display) < 0) return false;
-    pollfd descriptor{wl_display_get_fd(display), POLLIN, 0};
-    while (!configured) {
-      const int ready = poll(&descriptor, 1, 5000);
-      if (ready <= 0 || wl_display_dispatch(display) < 0) return false;
-    }
-    return true;
-  }
-};
-
+using plainroot::graphics::test::WaylandWindow;
+void require(bool ok, const char* error) {
+  if (!ok) throw std::runtime_error(error);
+}
 struct RenderTargetContext {
   WaylandWindow* window = nullptr;
+  std::uint32_t width = 320, height = 240;
+  std::uint64_t generation = 1;
+  bool available = true;
+  unsigned surface_count = 0;
 };
-
-struct FrameWait {
-  bool done = false;
-};
-
-bool wait_for_compositor_frame(WaylandWindow& window, FrameWait& wait) {
-  if (wl_display_flush(window.display) < 0 && errno != EAGAIN) {
-    return false;
-  }
-  pollfd descriptor{wl_display_get_fd(window.display), POLLIN, 0};
-  while (!wait.done) {
-    const int ready = poll(&descriptor, 1, 5000);
-    if (ready <= 0 || wl_display_dispatch(window.display) < 0) return false;
-  }
-  return true;
-}
-
 int target_count(void*, std::size_t* count) {
-  if (count == nullptr) return 0;
   *count = 1;
   return 1;
 }
-
-int get_target(void* data, std::size_t index,
-               plainroot_gfx_vulkan_target_v1* target) {
-  if (index != 0 || data == nullptr || target == nullptr) return 0;
-  const auto& window = *static_cast<RenderTargetContext*>(data)->window;
-  target->flags = PLAINROOT_GFX_VULKAN_TARGET_CONFIGURED;
+int get_target(void* data, std::size_t index, plainroot_gfx_vulkan_target_v1* target) {
+  if (index != 0) return 0;
+  const auto& context = *static_cast<RenderTargetContext*>(data);
+  target->flags = context.available ? PLAINROOT_GFX_VULKAN_TARGET_CONFIGURED : 0;
   target->target_id = 1;
   target->target_name = "shape-test";
-  target->width = window.width;
-  target->height = window.height;
-  target->generation = 1;
+  target->width = context.width;
+  target->height = context.height;
+  target->generation = context.generation;
   return 1;
 }
-
 int create_surface(void* data, VkInstance instance,
                    const plainroot_gfx_vulkan_target_v1*, VkSurfaceKHR* surface) {
-  if (data == nullptr || surface == nullptr) return 0;
+  auto& context = *static_cast<RenderTargetContext*>(data);
   VkWaylandSurfaceCreateInfoKHR info{};
   info.sType = VK_STRUCTURE_TYPE_WAYLAND_SURFACE_CREATE_INFO_KHR;
-  info.display = static_cast<RenderTargetContext*>(data)->window->display;
-  info.surface = static_cast<RenderTargetContext*>(data)->window->surface;
-  return vkCreateWaylandSurfaceKHR(instance, &info, nullptr, surface) == VK_SUCCESS;
+  info.display = context.window->display;
+  info.surface = context.window->surface;
+  if (vkCreateWaylandSurfaceKHR(instance, &info, nullptr, surface) != VK_SUCCESS)
+    return 0;
+  ++context.surface_count;
+  return 1;
 }
-
-int run_render_test() {
-  if (std::getenv("WAYLAND_DISPLAY") == nullptr) return 77;
+struct Fixture {
   WaylandWindow window;
-  if (!window.initialize()) {
-    std::fprintf(stderr, "Wayland compositor is unavailable for Vulkan render test\n");
-    return 77;
-  }
-
-  RenderTargetContext target_context{&window};
-  const char* extensions[] = {VK_KHR_SURFACE_EXTENSION_NAME,
-                               VK_KHR_WAYLAND_SURFACE_EXTENSION_NAME};
-  plainroot_gfx_vulkan_options_v1 options{};
-  options.struct_size = sizeof(options);
-  options.default_settings.struct_size = sizeof(options.default_settings);
-  options.default_settings.target_name = "shape-test";
-  options.default_settings.clear_color[0] = 0.05F;
-  options.default_settings.clear_color[1] = 0.06F;
-  options.default_settings.clear_color[2] = 0.08F;
-  options.default_settings.clear_color[3] = 1.0F;
-  options.instance_extensions = extensions;
-  options.instance_extension_count = 2;
-
-  plainroot_gfx_vulkan_surface_provider_v1 provider{};
-  provider.struct_size = sizeof(provider);
-  provider.user_data = &target_context;
-  provider.target_count = target_count;
-  provider.get_target = get_target;
-  provider.create_surface = create_surface;
-
+  RenderTargetContext target{&window};
   std::array<char, 512> error{};
-  auto* renderer = plainroot_gfx_vulkan_renderer_create(
-      &options, &provider, error.data(), error.size());
-  if (renderer == nullptr) {
-    std::fprintf(stderr, "unable to create renderer: %s\n", error.data());
-    return 1;
-  }
-  const auto destroy_renderer = [&] {
-    plainroot_gfx_vulkan_renderer_destroy(renderer);
-  };
-  error.fill('\0');
-  if (!plainroot_gfx_vulkan_renderer_initialize(renderer, error.data(),
-                                               error.size())) {
-    std::fprintf(stderr, "unable to initialize Vulkan renderer: %s\n",
-                 error.data());
-    destroy_renderer();
-    return 1;
+  using Renderer = std::unique_ptr<plainroot_gfx_vulkan_renderer,
+                                  decltype(&plainroot_gfx_vulkan_renderer_destroy)>;
+  Renderer renderer{nullptr, plainroot_gfx_vulkan_renderer_destroy};
+
+  bool initialize() {
+    if (std::getenv("WAYLAND_DISPLAY") == nullptr) return false;
+    if (!window.initialize()) return false;
+    target.width = window.width;
+    target.height = window.height;
+    const char* extensions[] = {VK_KHR_SURFACE_EXTENSION_NAME,
+                               VK_KHR_WAYLAND_SURFACE_EXTENSION_NAME};
+    plainroot_gfx_vulkan_options_v1 options{};
+    options.struct_size = sizeof(options);
+    options.default_settings.struct_size = sizeof(options.default_settings);
+    options.default_settings.target_name = "shape-test";
+    options.default_settings.clear_color[3] = 1;
+    options.instance_extensions = extensions;
+    options.instance_extension_count = std::size(extensions);
+    plainroot_gfx_vulkan_surface_provider_v1 provider{};
+    provider.struct_size = sizeof(provider);
+    provider.user_data = &target;
+    provider.target_count = target_count;
+    provider.get_target = get_target;
+    provider.create_surface = create_surface;
+    renderer.reset(plainroot_gfx_vulkan_renderer_create(
+        &options, &provider, error.data(), error.size()));
+    require(renderer != nullptr, error.data());
+    require(plainroot_gfx_vulkan_renderer_initialize(renderer.get(), error.data(), error.size()), error.data());
+    return true;
   }
 
-  for (std::size_t variation = 0;
-       variation < plainroot::graphics::test::kShapeVariationCount; ++variation) {
-    FrameWait frame_wait;
-    wl_callback* frame_callback = wl_surface_frame(window.surface);
-    if (frame_callback == nullptr) {
-      destroy_renderer();
-      return 1;
-    }
-    static const wl_callback_listener frame_listener = {
-        [](void* data, wl_callback*, std::uint32_t) {
-          static_cast<FrameWait*>(data)->done = true;
-        }};
-    if (wl_callback_add_listener(frame_callback, &frame_listener,
-                                 &frame_wait) != 0) {
-      wl_callback_destroy(frame_callback);
-      destroy_renderer();
-      return 1;
-    }
-    auto* commands = plainroot_render_command_list_v2_create();
-    if (commands == nullptr) {
-      wl_callback_destroy(frame_callback);
-      destroy_renderer();
-      return 1;
-    }
+  void reconcile() {
+    const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(5);
+    do {
+      require(plainroot_gfx_vulkan_renderer_reconcile(renderer.get(), error.data(), error.size()), error.data());
+      if (!plainroot_gfx_vulkan_renderer_needs_recreate(renderer.get())) return;
+      require(window.pump(2), "Wayland dispatch failed during reconciliation");
+    } while (std::chrono::steady_clock::now() < deadline);
+    throw std::runtime_error("reconciliation deadline exceeded");
+  }
+
+  plainroot_gfx_vulkan_frame_result_v1 render_once() {
+    plainroot_gfx_vulkan_frame_result_v1 result{sizeof(result), 0};
+    require(plainroot_gfx_vulkan_renderer_render_frame_with_result_v1(
+        renderer.get(), &result, error.data(), error.size()), error.data());
+    return result;
+  }
+
+  void present(std::size_t variation, bool check_stale = false) {
+    bool callback_done = false;
+    using Callback = std::unique_ptr<wl_callback, decltype(&wl_callback_destroy)>;
+    Callback callback{wl_surface_frame(window.surface), wl_callback_destroy};
+    require(callback != nullptr, "unable to create frame callback");
+    static const wl_callback_listener listener = {
+        [](void* data, wl_callback*, std::uint32_t) { *static_cast<bool*>(data) = true; }};
+    require(wl_callback_add_listener(callback.get(), &listener, &callback_done) == 0,
+            "unable to listen to frame callback");
+    using Commands = std::unique_ptr<plainroot_render_command_list_v2,
+                                    decltype(&plainroot_render_command_list_v2_destroy)>;
+    Commands commands{plainroot_render_command_list_v2_create(),
+                      plainroot_render_command_list_v2_destroy};
+    require(commands != nullptr, "command allocation failed");
     const auto command = plainroot::graphics::test::command_for_shape_variation(
-        variation, static_cast<float>(window.width),
-        static_cast<float>(window.height));
-    if (!plainroot_render_command_list_v2_emit(commands, &command)) {
-      plainroot_render_command_list_v2_destroy(commands);
-      wl_callback_destroy(frame_callback);
-      destroy_renderer();
-      return 1;
-    }
+        variation, static_cast<float>(target.width), static_cast<float>(target.height));
+    require(plainroot_render_command_list_v2_emit(commands.get(), &command), "command emit failed");
     plainroot_gfx_vulkan_frame_v2 frame{};
     frame.struct_size = sizeof(frame);
     frame.target_id = 1;
-    frame.target_generation = 1;
-    frame.scale = 1.0F;
-    frame.commands = commands;
-    error.fill('\0');
-    const bool submitted = plainroot_gfx_vulkan_renderer_submit_frame_v2(
-        renderer, &frame, error.data(), error.size());
-    const bool rendered = submitted && plainroot_gfx_vulkan_renderer_render_frame(
-                                           renderer, error.data(), error.size());
-    plainroot_render_command_list_v2_destroy(commands);
-    if (!rendered) {
-      std::fprintf(stderr, "shape frame %zu failed to render: %s\n",
-                   variation, error.data());
-      wl_callback_destroy(frame_callback);
-      destroy_renderer();
-      return 1;
+    frame.target_generation = target.generation;
+    frame.scale = 1;
+    frame.commands = commands.get();
+    if (check_stale) {
+      --frame.target_generation;
+      require(!plainroot_gfx_vulkan_renderer_submit_frame_v2(
+          renderer.get(), &frame, error.data(), error.size()), "stale generation accepted");
+      ++frame.target_generation;
     }
-    if (!wait_for_compositor_frame(window, frame_wait)) {
-      std::fprintf(stderr, "compositor did not complete shape frame %zu\n",
-                   variation);
-      wl_callback_destroy(frame_callback);
-      destroy_renderer();
-      return 1;
+    require(plainroot_gfx_vulkan_renderer_submit_frame_v2(
+        renderer.get(), &frame, error.data(), error.size()), error.data());
+    bool presented = false;
+    const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(5);
+    while ((!presented || !callback_done) && std::chrono::steady_clock::now() < deadline) {
+      if (!presented) {
+        const auto result = render_once();
+        if (result.flags & PLAINROOT_GFX_VULKAN_FRAME_RESULT_RECREATE_REQUIRED) reconcile();
+        presented = result.flags & PLAINROOT_GFX_VULKAN_FRAME_RESULT_PRESENTED;
+      }
+      require(window.pump(2), "Wayland dispatch failed during presentation");
     }
-    wl_callback_destroy(frame_callback);
+    require(presented && callback_done, "presentation/frame callback deadline exceeded");
   }
 
-  plainroot_gfx_vulkan_renderer_destroy(renderer);
-  return 0;
+  void lifecycle() {
+    present(0);
+    for (unsigned cycle = 0; cycle < 12; ++cycle) {
+      const unsigned before = target.surface_count;
+      target.width = 160 + cycle * 13;
+      target.height = 120 + (cycle % 4) * 23;
+      ++target.generation;
+      xdg_surface_set_window_geometry(window.xdg_surface_proxy, 0, 0,
+                                     target.width, target.height);
+      reconcile();
+      require(target.surface_count == before + 1, "resize did not replace the target surface");
+      present(cycle % plainroot::graphics::test::kShapeVariationCount, true);
+    }
+    for (unsigned cycle = 0; cycle < 3; ++cycle) {
+      // A provider with no configured target must yield a retry, not a fatal error.
+      target.available = false;
+      reconcile();
+      const auto result = render_once();
+      constexpr auto unavailable = PLAINROOT_GFX_VULKAN_FRAME_RESULT_TEMPORARILY_UNAVAILABLE |
+                                   PLAINROOT_GFX_VULKAN_FRAME_RESULT_RETRY_REQUIRED;
+      require((result.flags & unavailable) == unavailable &&
+              !(result.flags & PLAINROOT_GFX_VULKAN_FRAME_RESULT_PRESENTED),
+              "missing target did not yield temporary unavailability");
+      // Detach all Vulkan ownership before replacing the native wl_surface.
+      window.destroy_window();
+      require(window.create_window(), "native surface recreation failed");
+      target.width = window.width;
+      target.height = window.height;
+      target.available = true;
+      ++target.generation;
+      const unsigned before = target.surface_count;
+      reconcile();
+      require(target.surface_count == before + 1, "restoration did not create a Vulkan surface");
+      present(cycle, true);
+    }
+    std::printf("Presented after 12 resizes and 3 native surface replacements\n");
+  }
+};
+} // namespace
+
+int main(int argc, char** argv) {
+  try {
+    Fixture test;
+    if (!test.initialize()) return 77;
+    if (argc == 2 && std::string_view(argv[1]) == "lifecycle") test.lifecycle();
+    else for (std::size_t i = 0; i < plainroot::graphics::test::kShapeVariationCount; ++i)
+      test.present(i);
+    return 0;
+  } catch (const std::exception& error) {
+    std::fprintf(stderr, "Vulkan Wayland test: %s\n", error.what());
+    return 1;
+  }
 }
-
-}  // namespace
-
-int main() { return run_render_test(); }

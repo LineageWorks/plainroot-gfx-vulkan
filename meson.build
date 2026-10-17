@@ -93,6 +93,32 @@ foreach scenario : ['uploads', 'draws', 'legacy-redraw', 'extended-redraw',
   test('Vulkan renderer regression - ' + scenario, renderer_regression_tests,
        args: [scenario])
 endforeach
+renderer_pixel_tests = executable(
+  'plainroot-gfx-vulkan-renderer-pixel-tests',
+  ['tests/renderer_pixel_test.cpp', 'src/renderer.cpp',
+   'src/text_atlas_gpu.cpp', 'src/vulkan_context.cpp', 'src/text_atlas.cpp',
+   shader_targets],
+  include_directories: include_directories('src', 'include'),
+  cpp_args: [
+    '-DPLAINROOT_GFX_VULKAN_SHADER_DIR="' + meson.current_build_dir() / 'shaders' + '"',
+    '-DPLAINROOT_TEST_FONT_PATH="' + meson.current_source_dir() / 'tests/assets/coverage.bdf' + '"',
+  ],
+  dependencies: [vulkan_dep, render_dep, freetype_dep, harfbuzz_dep, dl_dep],
+)
+foreach scenario : ['strokes', 'blending', 'glyphs', 'arcs', 'waves']
+  test('Vulkan pixels - ' + scenario, renderer_pixel_tests, args: [scenario],
+       suite: 'pixels', timeout: 30,
+       env: ['PLAINROOT_GFX_VULKAN_SHADER_DIR=' +
+             meson.current_build_dir() / 'shaders'])
+endforeach
+
+# Opt-in software-driver matrix; do not change the normal driver selection.
+fs = import('fs')
+lavapipe_icd = '/usr/share/vulkan/icd.d/lvp_icd.' + host_machine.cpu_family() + '.json'
+if fs.is_file(lavapipe_icd)
+  add_test_setup('lavapipe', env: ['VK_DRIVER_FILES=' + lavapipe_icd])
+endif
+
 polygon_mesh_tests = executable(
   'plainroot-gfx-vulkan-polygon-mesh-tests',
   'tests/polygon_mesh_test.cpp',
@@ -151,8 +177,19 @@ if add_languages('c', native: false, required: false) and wayland_client_dep.fou
   test(
     'Vulkan shape frame rendering',
     shape_render_tests,
+    suite: 'wayland',
+    is_parallel: false,
     env: ['PLAINROOT_GFX_VULKAN_SHADER_DIR=' +
           join_paths(meson.current_build_dir(), 'shaders')],
     timeout: 60,
   )
+  test(
+    'Vulkan Wayland target lifecycle', shape_render_tests,
+    args: ['lifecycle'],
+    env: ['PLAINROOT_GFX_VULKAN_SHADER_DIR=' +
+          join_paths(meson.current_build_dir(), 'shaders')],
+    suite: 'wayland', timeout: 60,
+    is_parallel: false,
+  )
+
 endif

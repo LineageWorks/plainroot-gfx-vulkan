@@ -1806,7 +1806,7 @@ bool VulkanRenderer::create_solid_resources(OutputFrame& output,
   attachment.loadOp = VK_ATTACHMENT_LOAD_OP_CLEAR;
   attachment.storeOp = VK_ATTACHMENT_STORE_OP_STORE;
   attachment.initialLayout = VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL;
-  attachment.finalLayout = VK_IMAGE_LAYOUT_PRESENT_SRC_KHR;
+  attachment.finalLayout = output.final_layout;
   VkAttachmentReference color_reference{0, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL};
   VkSubpassDescription subpass{};
   subpass.pipelineBindPoint = VK_PIPELINE_BIND_POINT_GRAPHICS;
@@ -2652,7 +2652,7 @@ bool VulkanRenderer::render_output(OutputFrame& output, std::string* error) {
       to_color.srcAccessMask = VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT;
       to_color.dstAccessMask = VK_ACCESS_COLOR_ATTACHMENT_READ_BIT |
                                VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT;
-      to_color.oldLayout = VK_IMAGE_LAYOUT_PRESENT_SRC_KHR;
+      to_color.oldLayout = output.final_layout;
       to_color.newLayout = VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL;
       to_color.image = output.images[image_index];
       to_color.subresourceRange.aspectMask = VK_IMAGE_ASPECT_COLOR_BIT;
@@ -3078,7 +3078,7 @@ bool VulkanRenderer::render_output(OutputFrame& output, std::string* error) {
   to_transfer.srcAccessMask = 0;
   to_transfer.dstAccessMask = VK_ACCESS_TRANSFER_WRITE_BIT;
   to_transfer.oldLayout = output.initialized[image_index]
-                              ? VK_IMAGE_LAYOUT_PRESENT_SRC_KHR
+                              ? output.final_layout
                               : VK_IMAGE_LAYOUT_UNDEFINED;
   to_transfer.newLayout = VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL;
   to_transfer.image = output.images[image_index];
@@ -3123,7 +3123,7 @@ bool VulkanRenderer::render_output(OutputFrame& output, std::string* error) {
   to_present.srcAccessMask = VK_ACCESS_TRANSFER_WRITE_BIT;
   to_present.dstAccessMask = 0;
   to_present.oldLayout = VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL;
-  to_present.newLayout = VK_IMAGE_LAYOUT_PRESENT_SRC_KHR;
+  to_present.newLayout = output.final_layout;
   vkCmdPipelineBarrier(output.command_buffer, VK_PIPELINE_STAGE_TRANSFER_BIT,
                        VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT, 0, 0, nullptr, 0,
                        nullptr, 1, &to_present);

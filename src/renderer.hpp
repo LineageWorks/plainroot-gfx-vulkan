@@ -83,6 +83,7 @@ class VulkanRenderer final {
 
  private:
   friend struct RendererRegressionTest;
+  friend struct RendererPixelTest;
   struct OutputFrame;
   struct RuntimeImage;
   struct UploadJob {
