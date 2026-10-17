@@ -77,6 +77,9 @@ struct VulkanRenderer::OutputFrame {
   VkImageView texture_view = VK_NULL_HANDLE;
   VkSampler texture_sampler = VK_NULL_HANDLE;
   VkRenderPass render_pass = VK_NULL_HANDLE;
+  VkRenderPass load_render_pass = VK_NULL_HANDLE;
+  VkRenderPass layer_render_pass = VK_NULL_HANDLE;
+  VkRenderPass layer_load_render_pass = VK_NULL_HANDLE;
   VkPipelineLayout pipeline_layout = VK_NULL_HANDLE;
   VkPipeline pipeline = VK_NULL_HANDLE;
   VkPipelineLayout solid_pipeline_layout = VK_NULL_HANDLE;

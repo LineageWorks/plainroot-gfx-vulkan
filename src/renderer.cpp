@@ -206,6 +206,7 @@ bool prepared_command_equal(const PreparedCommand& left,
                            const PreparedCommand& right) {
   if (!plainroot_render_command_v1_equal(&left.command, &right.command) ||
       left.image_id != right.image_id ||
+      left.empty_clip != right.empty_clip ||
       !std::equal(std::begin(left.uv), std::end(left.uv),
                   std::begin(right.uv)) ||
       left.text_quads.size() != right.text_quads.size())
@@ -691,6 +692,38 @@ bool VulkanRenderer::submit_frame_v2(const plainroot_gfx_vulkan_frame_v2& frame,
   std::vector<PreparedCommand> replacement;
   bool clear_valid = false;
   std::array<float, 4> clear_color{0.0F, 0.0F, 0.0F, 1.0F};
+  struct PresentationLayer {
+    float x = 0.0F;
+    float y = 0.0F;
+    bool has_clip = false;
+    bool empty_clip = false;
+    float clip_x = 0.0F;
+    float clip_y = 0.0F;
+    float clip_width = 0.0F;
+    float clip_height = 0.0F;
+  };
+  std::vector<PresentationLayer> presentation_layers;
+  presentation_layers.reserve(16);
+  const auto intersect_clip = [](PresentationLayer* target,
+                                 const PresentationLayer& clip) {
+    target->empty_clip = target->empty_clip || clip.empty_clip;
+    if (target->empty_clip) return;
+    if (!clip.has_clip) return;
+    if (!target->has_clip) {
+      *target = clip;
+      return;
+    }
+    const float right = std::min(target->clip_x + target->clip_width,
+                                 clip.clip_x + clip.clip_width);
+    const float bottom = std::min(target->clip_y + target->clip_height,
+                                  clip.clip_y + clip.clip_height);
+    target->clip_x = std::max(target->clip_x, clip.clip_x);
+    target->clip_y = std::max(target->clip_y, clip.clip_y);
+    target->clip_width = std::max(0.0F, right - target->clip_x);
+    target->clip_height = std::max(0.0F, bottom - target->clip_y);
+    target->empty_clip = target->clip_width <= 0.0F ||
+                         target->clip_height <= 0.0F;
+  };
   const auto count = plainroot_render_command_list_v2_count(frame.commands);
   try {
     replacement.reserve(count);
@@ -699,12 +732,6 @@ bool VulkanRenderer::submit_frame_v2(const plainroot_gfx_vulkan_frame_v2& frame,
       source.struct_size = sizeof(source);
       if (!plainroot_render_command_list_v2_get(frame.commands, index, &source)) {
         if (error != nullptr) *error = "unable to read frame command";
-        return false;
-      }
-      if (source.base.type == PLAINROOT_RENDER_COMMAND_PUSH_LAYER ||
-          source.base.type == PLAINROOT_RENDER_COMMAND_POP_LAYER) {
-        if (error != nullptr)
-          *error = "isolated render layers are not supported by this Vulkan backend yet";
         return false;
       }
       auto command = source.base;
@@ -728,6 +755,77 @@ bool VulkanRenderer::submit_frame_v2(const plainroot_gfx_vulkan_frame_v2& frame,
         command.clip_width *= frame.scale;
         command.clip_height *= frame.scale;
       }
+      const auto parent = presentation_layers.empty()
+          ? PresentationLayer{} : presentation_layers.back();
+      if (source.base.type == PLAINROOT_RENDER_COMMAND_PUSH_LAYER) {
+        PresentationLayer fixed_clip{};
+        if (command.has_clip != 0) {
+          fixed_clip.has_clip = true;
+          fixed_clip.clip_x = command.clip_x + parent.x;
+          fixed_clip.clip_y = command.clip_y + parent.y;
+          fixed_clip.clip_width = command.clip_width;
+          fixed_clip.clip_height = command.clip_height;
+        }
+        intersect_clip(&fixed_clip, parent);
+        command.has_clip = fixed_clip.has_clip && !fixed_clip.empty_clip ? 1U : 0U;
+        if (fixed_clip.has_clip) {
+          command.clip_x = fixed_clip.clip_x;
+          command.clip_y = fixed_clip.clip_y;
+          command.clip_width = fixed_clip.clip_width;
+          command.clip_height = fixed_clip.clip_height;
+        }
+        auto scaled = source;
+        scaled.base = command;
+        scaled.base.struct_size = sizeof(scaled.base);
+        scaled.struct_size = sizeof(scaled);
+        if (!plainroot_render_command_v2_validate(&scaled)) {
+          if (error) *error = "scaled layer command is outside supported limits";
+          return false;
+        }
+        PreparedCommand prepared;
+        prepared.command = command;
+        prepared.empty_clip = fixed_clip.empty_clip;
+        replacement.push_back(std::move(prepared));
+        fixed_clip.x = parent.x + command.x;
+        fixed_clip.y = parent.y + command.y;
+        presentation_layers.push_back(fixed_clip);
+        continue;
+      }
+      if (source.base.type == PLAINROOT_RENDER_COMMAND_POP_LAYER) {
+        auto scaled = source;
+        scaled.base = command;
+        scaled.base.struct_size = sizeof(scaled.base);
+        scaled.struct_size = sizeof(scaled);
+        if (!plainroot_render_command_v2_validate(&scaled)) {
+          if (error) *error = "scaled layer command is outside supported limits";
+          return false;
+        }
+        PreparedCommand prepared;
+        prepared.command = command;
+        replacement.push_back(std::move(prepared));
+        presentation_layers.pop_back();
+        continue;
+      }
+      const float translate_x = parent.x;
+      const float translate_y = parent.y;
+      command.x += translate_x;
+      command.y += translate_y;
+      PresentationLayer command_clip{};
+      if (command.has_clip != 0) {
+        command_clip.has_clip = true;
+        command_clip.clip_x = command.clip_x + translate_x;
+        command_clip.clip_y = command.clip_y + translate_y;
+        command_clip.clip_width = command.clip_width;
+        command_clip.clip_height = command.clip_height;
+      }
+      intersect_clip(&command_clip, parent);
+      command.has_clip = command_clip.has_clip && !command_clip.empty_clip ? 1U : 0U;
+      if (command_clip.has_clip) {
+        command.clip_x = command_clip.clip_x;
+        command.clip_y = command_clip.clip_y;
+        command.clip_width = command_clip.clip_width;
+        command.clip_height = command_clip.clip_height;
+      }
       plainroot_render_command_v2 scaled = source;
       scaled.base = command;
       scaled.base.struct_size = sizeof(scaled.base);
@@ -741,6 +839,10 @@ bool VulkanRenderer::submit_frame_v2(const plainroot_gfx_vulkan_frame_v2& frame,
         scaled_polygon.assign(source.base.spectrum,
                               source.base.spectrum + source.base.spectrum_count);
         for (auto& coordinate : scaled_polygon) coordinate *= frame.scale;
+        for (std::size_t point = 0; point < source.base.bar_count; ++point) {
+          scaled_polygon[point * 2] += translate_x;
+          scaled_polygon[point * 2 + 1] += translate_y;
+        }
         scaled.base.spectrum = scaled_polygon.data();
       }
       std::vector<double> scaled_polyline;
@@ -760,6 +862,7 @@ bool VulkanRenderer::submit_frame_v2(const plainroot_gfx_vulkan_frame_v2& frame,
 
       PreparedCommand prepared;
       prepared.command = command;
+      prepared.empty_clip = command_clip.empty_clip;
       if (source.base.type == PLAINROOT_RENDER_COMMAND_TEXT) {
         prepared.owned_text = source.base.text;
         if (!text_atlas_.layout(command, &prepared.text_quads)) {
@@ -782,10 +885,7 @@ bool VulkanRenderer::submit_frame_v2(const plainroot_gfx_vulkan_frame_v2& frame,
         std::copy(std::begin(scaled.uv), std::end(scaled.uv),
                   std::begin(prepared.uv));
       } else if (source.base.type == PLAINROOT_RENDER_COMMAND_CONVEX_POLYGON) {
-        prepared.owned_spectrum.assign(source.base.spectrum,
-                                       source.base.spectrum + source.base.spectrum_count);
-        for (auto& coordinate : prepared.owned_spectrum)
-          coordinate *= frame.scale;
+        prepared.owned_spectrum = scaled_polygon;
       } else if (source.base.type == PLAINROOT_RENDER_COMMAND_POLYLINE) {
         prepared.owned_spectrum = std::move(scaled_polyline);
       } else if (source.base.type == PLAINROOT_RENDER_COMMAND_IMAGE) {
@@ -810,6 +910,8 @@ bool VulkanRenderer::submit_frame_v2(const plainroot_gfx_vulkan_frame_v2& frame,
         clear_valid = true;
       }
       if (source.base.type <= PLAINROOT_RENDER_COMMAND_TEXT_LAYOUT ||
+          source.base.type == PLAINROOT_RENDER_COMMAND_PUSH_LAYER ||
+          source.base.type == PLAINROOT_RENDER_COMMAND_POP_LAYER ||
           source.base.type == PLAINROOT_RENDER_COMMAND_ELLIPSE ||
           source.base.type == PLAINROOT_RENDER_COMMAND_GRADIENT_RECTANGLE ||
           source.base.type == PLAINROOT_RENDER_COMMAND_GRADIENT_ELLIPSE ||
@@ -1833,6 +1935,30 @@ bool VulkanRenderer::create_solid_resources(OutputFrame& output,
     fail(error, "vkCreateRenderPass", result);
     return false;
   }
+  attachment.loadOp = VK_ATTACHMENT_LOAD_OP_LOAD;
+  attachment.initialLayout = output.final_layout;
+  result = vkCreateRenderPass(context_.device(), &render_pass_info, nullptr,
+                              &output.load_render_pass);
+  if (result != VK_SUCCESS) {
+    fail(error, "vkCreateRenderPass(load)", result);
+    return false;
+  }
+  attachment.loadOp = VK_ATTACHMENT_LOAD_OP_CLEAR;
+  attachment.initialLayout = VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL;
+  attachment.finalLayout = VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL;
+  result = vkCreateRenderPass(context_.device(), &render_pass_info, nullptr,
+                              &output.layer_render_pass);
+  if (result != VK_SUCCESS) {
+    fail(error, "vkCreateRenderPass(layer)", result);
+    return false;
+  }
+  attachment.loadOp = VK_ATTACHMENT_LOAD_OP_LOAD;
+  result = vkCreateRenderPass(context_.device(), &render_pass_info, nullptr,
+                              &output.layer_load_render_pass);
+  if (result != VK_SUCCESS) {
+    fail(error, "vkCreateRenderPass(layer load)", result);
+    return false;
+  }
   output.framebuffers.resize(output.swapchain_views.size());
   for (std::size_t i = 0; i < output.swapchain_views.size(); ++i) {
     VkFramebufferCreateInfo framebuffer_info{VK_STRUCTURE_TYPE_FRAMEBUFFER_CREATE_INFO};
@@ -2131,7 +2257,7 @@ bool VulkanRenderer::ensure_layer_surfaces(OutputFrame& output,
       return false;
     }
     VkFramebufferCreateInfo framebuffer{VK_STRUCTURE_TYPE_FRAMEBUFFER_CREATE_INFO};
-    framebuffer.renderPass = output.render_pass;
+    framebuffer.renderPass = output.layer_render_pass;
     framebuffer.attachmentCount = 1;
     framebuffer.pAttachments = &layer.view;
     framebuffer.width = output.extent.width;
@@ -3092,6 +3218,79 @@ bool VulkanRenderer::render_output(OutputFrame& output, std::string* error) {
         draw_rectangle(prepared_bar);
       }
     };
+    std::vector<std::size_t> active_layers;
+    active_layers.reserve(16);
+    std::vector<PreparedCommand> active_layer_scopes;
+    active_layer_scopes.reserve(16);
+    const auto begin_pass = [&](VkRenderPass render_pass,
+                                VkFramebuffer framebuffer,
+                                bool clear) {
+      VkRenderPassBeginInfo pass{VK_STRUCTURE_TYPE_RENDER_PASS_BEGIN_INFO};
+      pass.renderPass = render_pass;
+      pass.framebuffer = framebuffer;
+      VkClearValue transparent{};
+      pass.clearValueCount = clear ? 1U : 0U;
+      pass.pClearValues = clear ? &transparent : nullptr;
+      pass.renderArea = damage_scissor;
+      vkCmdBeginRenderPass(output.command_buffer, &pass,
+                           VK_SUBPASS_CONTENTS_INLINE);
+      vkCmdSetViewport(output.command_buffer, 0, 1, &viewport);
+      vkCmdSetScissor(output.command_buffer, 0, 1, &scissor);
+    };
+    const auto transition_layer = [&](OutputFrame::LayerSurface& layer,
+                                      VkImageLayout next_layout) {
+      VkImageMemoryBarrier barrier{VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER};
+      barrier.oldLayout = layer.layout;
+      barrier.newLayout = next_layout;
+      barrier.image = layer.image;
+      barrier.subresourceRange.aspectMask = VK_IMAGE_ASPECT_COLOR_BIT;
+      barrier.subresourceRange.levelCount = 1;
+      barrier.subresourceRange.layerCount = 1;
+      VkPipelineStageFlags source_stage = VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT;
+      VkPipelineStageFlags destination_stage =
+          VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT;
+      if (layer.layout == VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL) {
+        barrier.srcAccessMask = VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT;
+        source_stage = VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT;
+      } else if (layer.layout == VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL) {
+        barrier.srcAccessMask = VK_ACCESS_SHADER_READ_BIT;
+        source_stage = VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT;
+      }
+      if (next_layout == VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL) {
+        barrier.dstAccessMask = VK_ACCESS_COLOR_ATTACHMENT_READ_BIT |
+                                VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT;
+      } else {
+        barrier.dstAccessMask = VK_ACCESS_SHADER_READ_BIT;
+        destination_stage = VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT;
+      }
+      vkCmdPipelineBarrier(output.command_buffer, source_stage,
+                           destination_stage, 0, 0, nullptr, 0, nullptr,
+                           1, &barrier);
+      layer.layout = next_layout;
+    };
+    const auto composite_layer = [&](std::size_t layer_index,
+                                     const PreparedCommand& scope) {
+      const auto& layer = output.layer_surfaces[layer_index];
+      if (scope.empty_clip) return;
+      if (output.text_pipeline == VK_NULL_HANDLE) return;
+      if (set_draw_scissor(scope.command.has_clip, scope.command.clip_x,
+                           scope.command.clip_y, scope.command.clip_width,
+                           scope.command.clip_height)) return;
+      vkCmdBindPipeline(output.command_buffer, VK_PIPELINE_BIND_POINT_GRAPHICS,
+                        output.text_pipeline);
+      vkCmdBindDescriptorSets(output.command_buffer,
+          VK_PIPELINE_BIND_POINT_GRAPHICS, output.text_pipeline_layout, 0, 1,
+          &layer.descriptor, 0, nullptr);
+      const float rectangle[13] = {
+          -1.0F, -1.0F, 2.0F, 2.0F,
+          0.0F, 0.0F, 1.0F, 1.0F,
+          1.0F, 1.0F, 1.0F, scope.command.color[3], 2.0F};
+      vkCmdPushConstants(output.command_buffer, output.text_pipeline_layout,
+          VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT, 0,
+          sizeof(rectangle), rectangle);
+      vkCmdDraw(output.command_buffer, 6, 1, 0, 0);
+      vkCmdSetScissor(output.command_buffer, 0, 1, &scissor);
+    };
     const auto draw_target_commands = [&](bool draw_rectangles) {
       const auto& active_commands = output.has_frame_submission
                                         ? output.submitted_commands
@@ -3101,6 +3300,39 @@ bool VulkanRenderer::render_output(OutputFrame& output, std::string* error) {
         if (!command_targets_output(command, output) ||
             command.type == PLAINROOT_RENDER_COMMAND_CLEAR_COLOR)
           continue;
+        if (command.type == PLAINROOT_RENDER_COMMAND_PUSH_LAYER) {
+          flush_polylines();
+          vkCmdEndRenderPass(output.command_buffer);
+          const auto layer_index = active_layers.size();
+          if (layer_index >= output.layer_surfaces.size()) break;
+          auto& layer = output.layer_surfaces[layer_index];
+          transition_layer(layer, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL);
+          begin_pass(output.layer_render_pass, layer.framebuffer, true);
+          active_layers.push_back(layer_index);
+          active_layer_scopes.push_back(prepared);
+          continue;
+        }
+        if (command.type == PLAINROOT_RENDER_COMMAND_POP_LAYER) {
+          flush_polylines();
+          if (active_layers.empty()) continue;
+          const auto layer_index = active_layers.back();
+          const auto scope = active_layer_scopes.back();
+          vkCmdEndRenderPass(output.command_buffer);
+          auto& layer = output.layer_surfaces[layer_index];
+          transition_layer(layer, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
+          active_layers.pop_back();
+          active_layer_scopes.pop_back();
+          if (active_layers.empty())
+            begin_pass(output.load_render_pass,
+                       output.framebuffers[image_index], false);
+          else
+            begin_pass(output.layer_load_render_pass,
+                       output.layer_surfaces[active_layers.back()].framebuffer,
+                       false);
+          composite_layer(layer_index, scope);
+          continue;
+        }
+        if (prepared.empty_clip) continue;
         if (command.type != PLAINROOT_RENDER_COMMAND_POLYLINE)
           flush_polylines();
         if (command.type == PLAINROOT_RENDER_COMMAND_IMAGE) {
@@ -3523,6 +3755,12 @@ void VulkanRenderer::destroy_output_frame(OutputFrame& output) {
     vkDestroyDescriptorSetLayout(context_.device(), output.descriptor_set_layout, nullptr);
   if (output.render_pass != VK_NULL_HANDLE)
     vkDestroyRenderPass(context_.device(), output.render_pass, nullptr);
+  if (output.load_render_pass != VK_NULL_HANDLE)
+    vkDestroyRenderPass(context_.device(), output.load_render_pass, nullptr);
+  if (output.layer_render_pass != VK_NULL_HANDLE)
+    vkDestroyRenderPass(context_.device(), output.layer_render_pass, nullptr);
+  if (output.layer_load_render_pass != VK_NULL_HANDLE)
+    vkDestroyRenderPass(context_.device(), output.layer_load_render_pass, nullptr);
   if (output.texture_sampler != VK_NULL_HANDLE)
     vkDestroySampler(context_.device(), output.texture_sampler, nullptr);
   if (output.texture_view != VK_NULL_HANDLE)

@@ -38,6 +38,7 @@ struct PreparedCommand {
   std::vector<double> owned_spectrum;
   plainroot_render_image_id image_id = 0;
   float uv[4]{0.0F, 0.0F, 1.0F, 1.0F};
+  bool empty_clip = false;
 };
 
 struct RenderTarget {
