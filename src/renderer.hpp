@@ -82,6 +82,7 @@ class VulkanRenderer final {
                     std::string* error);
 
  private:
+  friend struct RendererRegressionTest;
   struct OutputFrame;
   struct RuntimeImage;
   struct UploadJob {
@@ -91,6 +92,7 @@ class VulkanRenderer final {
     VkDeviceMemory staging_memory = VK_NULL_HANDLE;
     VkCommandBuffer command = VK_NULL_HANDLE;
     VkFence completion = VK_NULL_HANDLE;
+    VkImage runtime_image = VK_NULL_HANDLE;
     bool text_atlas_upload = false;
     bool replacement_atlas_upload = false;
     std::uint32_t text_atlas_page = 0;
@@ -112,6 +114,8 @@ class VulkanRenderer final {
   bool create_staging_buffer(OutputFrame& output, std::string* error);
   bool create_image_resources(OutputFrame& output, std::string* error);
   bool create_solid_resources(OutputFrame& output, std::string* error);
+  bool ensure_stroke_vertex_buffer(OutputFrame& output, VkDeviceSize required,
+                                    std::string* error);
   bool create_text_resources(OutputFrame& output, std::string* error);
   bool create_text_atlas(std::string* error);
   bool create_text_atlas_image(std::uint32_t page_count, VkImage* image,

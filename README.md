@@ -17,6 +17,10 @@ status and write an error message when the supplied buffer is non-null. The
 renderer must be initialized before setting audio or scene commands and before
 rendering; after `shutdown()` it can be initialized again.
 
+Target snapshots must contain unique `(target_id, user_tag)` pairs. Duplicate
+identities and failed enumeration are rejected before replacing current
+outputs. Initialization with no configured open targets reports a diagnostic.
+
 If a Vulkan call reports `VK_ERROR_DEVICE_LOST`, the renderer latches that
 state, rejects later state-changing and rendering calls without issuing more
 GPU work, and reports the failing operation. Query
@@ -31,6 +35,11 @@ in physical pixels. Text Y is the baseline. Legacy `set_commands()` remains a
 renderer-wide pixel-space interface and clears any target-local frame
 overrides when called.
 
+Both frame submission versions schedule a commit for an identical scene, so
+hosts can satisfy an outstanding compositor frame callback. Changing the
+content scale invalidates the complete target, including geometry whose
+minimum physical size depends on scale.
+
 The renderer remains an early scene renderer rather than the final UI drawing
 API:
 
@@ -42,10 +51,17 @@ API:
   straight-alpha RGBA8 resources. Extended image commands draw normalized UV
   rectangles in painter's order; destruction fails while a retained target
   frame still references an image.
+  Retired resources remain alive until both their own upload and prior draws
+  complete, including images replaced or destroyed before their first draw.
 - Extended frame commands support solid fills for convex polygons with 3 to 64
   vertices. The Vulkan backend triangulates each polygon as a triangle fan;
   concave polygons and holes are rejected by the renderer-neutral command
   validator.
+- Polyline batches retain distinct vertex-buffer ranges in painter's order.
+  The mapped buffer grows to fit the submitted scene after prior draws finish;
+  allocation failure is reported before acquiring a swapchain image. Stroke
+  joins contribute to damage bounds, and fractional clip coordinates remain
+  fractional until conversion to the physical scissor rectangle.
 - `plainroot-render/text.h` provides reusable CPU shaping, metrics, positioned
   glyphs, UTF-8 clusters, and exact font bytes. The extended text-layout
   command rasterizes those glyph IDs into the Vulkan atlas without reshaping.
@@ -90,6 +106,14 @@ files, wayland-protocols, wayland-scanner, and a C compiler are available. It
 opens a temporary toplevel and presents every shape variation in a separate
 frame, waiting for a compositor frame callback each time. It is skipped when
 no Wayland session is available.
+
+The renderer regression tests use deterministic Vulkan entry-point doubles to
+exercise delayed uploads and draws, failed queue submission, device loss,
+identical frames, scale invalidation, target snapshots, and polyline recording.
+They run without a GPU or compositor. The context tests cover optional
+presentation-fence extension dependencies and unsupported-feature fallback.
+The Wayland test separately exercises actual surface creation and presentation
+on the selected graphics driver.
 
 Meson installs the shared library, public headers, pkg-config metadata, and
 SPIR-V shaders under `share/plainroot-gfx-vulkan/shaders`. Consumers should

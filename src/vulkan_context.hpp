@@ -43,6 +43,7 @@ class VulkanContext final {
   std::uint32_t queue_family_ = 0;
   VkCommandPool command_pool_ = VK_NULL_HANDLE;
   bool properties2_enabled_ = false;
+  bool surface_maintenance_enabled_ = false;
   bool present_fences_enabled_ = false;
 };
 

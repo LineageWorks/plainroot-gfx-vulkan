@@ -68,6 +68,31 @@ text_tests = executable(
   dependencies: [freetype_dep, harfbuzz_dep, render_dep],
 )
 test('Vulkan text atlas allocation', text_tests)
+context_tests = executable(
+  'plainroot-gfx-vulkan-context-tests',
+  ['tests/vulkan_context_test.cpp', 'src/vulkan_context.cpp'],
+  include_directories: include_directories('src'),
+  dependencies: vulkan_dep,
+  override_options: ['b_ndebug=false'],
+)
+test('Vulkan optional extension dependencies', context_tests)
+renderer_regression_tests = executable(
+  'plainroot-gfx-vulkan-renderer-regression-tests',
+  ['tests/renderer_regression_test.cpp', 'src/renderer.cpp',
+   'src/text_atlas_gpu.cpp', 'src/vulkan_context.cpp', 'src/text_atlas.cpp'],
+  include_directories: include_directories('src', 'include'),
+  cpp_args: ['-DPLAINROOT_GFX_VULKAN_SHADER_DIR="unused-test-shaders"'],
+  dependencies: [vulkan_dep, render_dep, freetype_dep, harfbuzz_dep, dl_dep],
+  override_options: ['b_ndebug=false'],
+)
+foreach scenario : ['uploads', 'draws', 'legacy-redraw', 'extended-redraw',
+                    'legacy-scale', 'extended-scale', 'stroke-damage',
+                    'stroke-batches', 'stroke-clip', 'stroke-capacity',
+                    'stroke-allocation-failure', 'provider-snapshot',
+                    'submit-failure', 'device-loss']
+  test('Vulkan renderer regression - ' + scenario, renderer_regression_tests,
+       args: [scenario])
+endforeach
 polygon_mesh_tests = executable(
   'plainroot-gfx-vulkan-polygon-mesh-tests',
   'tests/polygon_mesh_test.cpp',

@@ -1,4 +1,4 @@
-#include "renderer.hpp"
+#include "renderer_resources.hpp"
 #include "polygon_mesh.hpp"
 #include "solid_shape.hpp"
 
@@ -26,39 +26,6 @@ namespace {
 constexpr std::uint64_t kGpuWaitTimeoutNs = 2'000'000;
 }
 
-struct DamageRegion {
-  bool valid = false;
-  float left = 0.0F;
-  float top = 0.0F;
-  float right = 0.0F;
-  float bottom = 0.0F;
-};
-
-struct StrokeVertex {
-  float position[2];
-  float color[4];
-};
-
-struct VulkanRenderer::RuntimeImage {
-  VkDevice device = VK_NULL_HANDLE;
-  VkImage image = VK_NULL_HANDLE;
-  VkDeviceMemory memory = VK_NULL_HANDLE;
-  VkImageView view = VK_NULL_HANDLE;
-  VkSampler sampler = VK_NULL_HANDLE;
-  VkDescriptorSetLayout layout = VK_NULL_HANDLE;
-  VkDescriptorPool pool = VK_NULL_HANDLE;
-  VkDescriptorSet descriptor = VK_NULL_HANDLE;
-
-  ~RuntimeImage() {
-    if (pool) vkDestroyDescriptorPool(device, pool, nullptr);
-    if (layout) vkDestroyDescriptorSetLayout(device, layout, nullptr);
-    if (sampler) vkDestroySampler(device, sampler, nullptr);
-    if (view) vkDestroyImageView(device, view, nullptr);
-    if (image) vkDestroyImage(device, image, nullptr);
-    if (memory) vkFreeMemory(device, memory, nullptr);
-  }
-};
-
 VulkanRenderer::UploadJob::~UploadJob() {
   if (completion != VK_NULL_HANDLE)
     vkDestroyFence(device, completion, nullptr);
@@ -70,70 +37,6 @@ VulkanRenderer::UploadJob::~UploadJob() {
     vkFreeMemory(device, staging_memory, nullptr);
 }
 
-struct VulkanRenderer::OutputFrame {
-  std::uint64_t global_name = 0;
-  std::uint64_t generation = 0;
-  void* user_tag = nullptr;
-  std::string target_name;
-  std::uint32_t target_width = 0;
-  std::uint32_t target_height = 0;
-  bool transparent_target = false;
-  VkSurfaceKHR surface = VK_NULL_HANDLE;
-  VkSwapchainKHR swapchain = VK_NULL_HANDLE;
-  VkFormat format = VK_FORMAT_UNDEFINED;
-  VkExtent2D extent{};
-  std::vector<VkImage> images;
-  std::vector<bool> initialized;
-  std::vector<DamageRegion> image_damage;
-  VkCommandBuffer command_buffer = VK_NULL_HANDLE;
-  VkSemaphore image_available = VK_NULL_HANDLE;
-  std::vector<VkSemaphore> render_finished;
-  VkFence in_flight = VK_NULL_HANDLE;
-  std::vector<VkFence> present_fences;
-  VkBuffer staging_buffer = VK_NULL_HANDLE;
-  VkDeviceMemory staging_memory = VK_NULL_HANDLE;
-  std::uint64_t surface_generation = 0;
-  VkImage texture = VK_NULL_HANDLE;
-  VkDeviceMemory texture_memory = VK_NULL_HANDLE;
-  VkImageView texture_view = VK_NULL_HANDLE;
-  VkSampler texture_sampler = VK_NULL_HANDLE;
-  VkRenderPass render_pass = VK_NULL_HANDLE;
-  VkPipelineLayout pipeline_layout = VK_NULL_HANDLE;
-  VkPipeline pipeline = VK_NULL_HANDLE;
-  VkPipelineLayout solid_pipeline_layout = VK_NULL_HANDLE;
-  VkPipeline solid_pipeline = VK_NULL_HANDLE;
-  VkPipelineLayout stroke_pipeline_layout = VK_NULL_HANDLE;
-  VkPipeline stroke_pipeline = VK_NULL_HANDLE;
-  VkBuffer stroke_vertex_buffer = VK_NULL_HANDLE;
-  VkDeviceMemory stroke_vertex_memory = VK_NULL_HANDLE;
-  void* stroke_vertex_mapping = nullptr;
-  VkDeviceSize stroke_vertex_capacity = 0;
-  VkPipelineLayout text_pipeline_layout = VK_NULL_HANDLE;
-  VkPipeline text_pipeline = VK_NULL_HANDLE;
-  VkDescriptorSetLayout text_descriptor_set_layout = VK_NULL_HANDLE;
-  VkDescriptorPool text_descriptor_pool = VK_NULL_HANDLE;
-  VkDescriptorSet text_descriptor_set = VK_NULL_HANDLE;
-  VkDescriptorSetLayout descriptor_set_layout = VK_NULL_HANDLE;
-  VkDescriptorPool descriptor_pool = VK_NULL_HANDLE;
-  VkDescriptorSet descriptor_set = VK_NULL_HANDLE;
-  std::vector<VkImageView> swapchain_views;
-  std::vector<VkFramebuffer> framebuffers;
-  // xy: center-crop scale, z: scene brightness, w: reserved.
-  std::array<float, 4> scene_parameters{1.0F, 1.0F, 1.0F, 0.0F};
-  bool texture_uploaded = false;
-  bool dirty = true;
-  bool frame_presented = false;
-  bool has_frame_submission = false;
-  float content_scale = 1.0F;
-  std::vector<PreparedCommand> submitted_commands;
-  bool submitted_clear_valid = false;
-  std::array<float, 4> submitted_clear_color{0.0F, 0.0F, 0.0F, 1.0F};
-  DamageRegion initial_damage{};
-  std::array<float, 4> clear_color{0.025F, 0.035F, 0.06F, 1.0F};
-  bool audio_reactive = false;
-  float audio_gain = 1.0F;
-  const RendererImage* image = nullptr;
-};
 
 namespace {
 
@@ -443,6 +346,15 @@ void mark_command_damage(const plainroot_render_command_v1& command,
   float top = command.y;
   float right = command.x + command.width;
   float bottom = command.y + command.height;
+  if (command.type == PLAINROOT_RENDER_COMMAND_POLYLINE) {
+    // Points lie within the command bounds, but joins extend up to four
+    // half-widths outside them. Include the stroke when erasing old geometry.
+    const float outset = command.corner_radius * 2.0F;
+    left -= outset;
+    top -= outset;
+    right += outset;
+    bottom += outset;
+  }
   if (command.type == PLAINROOT_RENDER_COMMAND_SPECTRUM_BARS) {
     // The minimum bar height is three logical units for target frames and
     // three pixels for the legacy pixel-space scene.
@@ -738,6 +650,11 @@ bool VulkanRenderer::submit_frame(const plainroot_gfx_vulkan_frame_v1& frame,
   } else {
     mark_full_damage(output);
   }
+  // Explicit submissions must commit even if the scene is identical, so a
+  // host's compositor frame callback can complete. A scale change also
+  // invalidates scale-dependent geometry such as minimum spectrum bar height.
+  if (!output.dirty || output.content_scale != frame.scale)
+    mark_full_damage(output);
   output.submitted_commands.swap(replacement);
   output.content_scale = frame.scale;
   output.submitted_clear_valid = clear_valid;
@@ -903,7 +820,6 @@ bool VulkanRenderer::submit_frame_v2(const plainroot_gfx_vulkan_frame_v2& frame,
                                     ? nullptr : prepared.owned_spectrum.data();
   }
   auto& output = **output_it;
-  const bool output_was_dirty = output.dirty;
   if (output.has_frame_submission) {
     const auto changed = std::max(output.submitted_commands.size(), replacement.size());
     for (std::size_t index = 0; index < changed; ++index) {
@@ -925,7 +841,8 @@ bool VulkanRenderer::submit_frame_v2(const plainroot_gfx_vulkan_frame_v2& frame,
   // when the prepared commands are visually identical. A clean output would
   // otherwise skip rendering and never commit the surface, leaving that
   // callback outstanding and stalling the caller's frame loop.
-  if (!output_was_dirty && !output.dirty) mark_full_damage(output);
+  if (!output.dirty || output.content_scale != frame.scale)
+    mark_full_damage(output);
   output.submitted_commands.swap(replacement);
   output.content_scale = frame.scale;
   output.submitted_clear_valid = clear_valid;
@@ -1064,6 +981,7 @@ bool VulkanRenderer::upload_runtime_image(const RendererImage& source,
   auto upload = std::make_unique<UploadJob>();
   upload->device = device;
   upload->pool = context_.command_pool();
+  upload->runtime_image = image.image;
   VkBufferCreateInfo buffer{VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO};
   buffer.size = source.rgba.size();
   buffer.usage = VK_BUFFER_USAGE_TRANSFER_SRC_BIT;
@@ -1163,7 +1081,14 @@ bool VulkanRenderer::collect_completed_uploads(std::string* error) {
     it = upload_jobs_.erase(it);
   }
   std::string output_error;
-  if (output_frames_complete(&output_error)) retired_runtime_images_.clear();
+  if (output_frames_complete(&output_error)) {
+    // An image can be retired before its first draw. Its upload fence is an
+    // independent lifetime requirement even when every output is idle.
+    std::erase_if(retired_runtime_images_, [&](const auto& image) {
+      return std::none_of(upload_jobs_.begin(), upload_jobs_.end(),
+          [&](const auto& upload) { return upload->runtime_image == image->image; });
+    });
+  }
   if (!output_error.empty()) {
     if (error != nullptr) *error = std::move(output_error);
     return false;
@@ -1173,7 +1098,7 @@ bool VulkanRenderer::collect_completed_uploads(std::string* error) {
 
 bool VulkanRenderer::output_frames_complete(std::string* error) const {
   for (const auto& output : outputs_) {
-    if (output->in_flight == VK_NULL_HANDLE) continue;
+    if (output->in_flight == VK_NULL_HANDLE || !output->submission_pending) continue;
     const VkResult result = vkGetFenceStatus(context_.device(),
                                               output->in_flight);
     if (result == VK_NOT_READY) return false;
@@ -1370,7 +1295,7 @@ bool VulkanRenderer::reconcile(std::string* error) {
   } else {
     bool pending = false;
     for (const auto& output : outputs_) {
-      if (output->in_flight != VK_NULL_HANDLE) {
+      if (output->in_flight != VK_NULL_HANDLE && output->submission_pending) {
         const VkResult result = vkGetFenceStatus(context_.device(), output->in_flight);
         if (result == VK_NOT_READY) pending = true;
         else if (result != VK_SUCCESS) {
@@ -1536,6 +1461,12 @@ bool VulkanRenderer::targets(std::vector<RenderTarget>* result,
       if (error != nullptr) *error = "target provider failed to enumerate its target snapshot";
       return false;
     }
+    if (std::any_of(result->begin(), result->end(), [&](const auto& other) {
+          return other.target_id == target.target_id && other.user_tag == target.user_tag;
+        })) {
+      if (error != nullptr) *error = "target provider returned a duplicate target identity";
+      return false;
+    }
     result->push_back(std::move(target));
   }
   return true;
@@ -1551,7 +1482,11 @@ bool VulkanRenderer::create_surfaces(std::string* error) {
       continue;
     if (!create_surface(target, error)) return false;
   }
-  return !outputs_.empty();
+  if (outputs_.empty()) {
+    if (error != nullptr) *error = "target provider has no configured open rendering targets";
+    return false;
+  }
+  return true;
 }
 
 bool VulkanRenderer::create_surface(const RenderTarget& target,
@@ -1569,14 +1504,8 @@ bool VulkanRenderer::create_surface(const RenderTarget& target,
   target_view.height = target.height;
   target_view.generation = target.generation;
   target_view.flags = target.flags;
-  VkSurfaceKHR surface = VK_NULL_HANDLE;
-  if (!surface_provider_.create_surface(surface_provider_.user_data,
-                                        context_.instance(), &target_view,
-                                        &surface) ||
-      surface == VK_NULL_HANDLE) {
-    if (error != nullptr) *error = "surface provider failed to create a Vulkan surface";
-    return false;
-  }
+  // Finish all potentially throwing allocations before a successful callback
+  // transfers ownership of the Vulkan surface to us.
   auto frame = std::make_unique<OutputFrame>();
   frame->global_name = target.target_id;
   frame->user_tag = target.user_tag;
@@ -1586,6 +1515,15 @@ bool VulkanRenderer::create_surface(const RenderTarget& target,
   frame->surface_generation = target.generation;
   frame->transparent_target =
       (target.flags & PLAINROOT_GFX_VULKAN_TARGET_TRANSPARENT) != 0;
+  outputs_.reserve(outputs_.size() + 1);
+  VkSurfaceKHR surface = VK_NULL_HANDLE;
+  if (!surface_provider_.create_surface(surface_provider_.user_data,
+                                        context_.instance(), &target_view,
+                                        &surface) ||
+      surface == VK_NULL_HANDLE) {
+    if (error != nullptr) *error = "surface provider failed to create a Vulkan surface";
+    return false;
+  }
   frame->surface = surface;
   outputs_.push_back(std::move(frame));
   return true;
@@ -2094,41 +2032,68 @@ bool VulkanRenderer::create_solid_resources(OutputFrame& output,
     fail(error, "vkCreateGraphicsPipelines", result);
     return false;
   }
-  VkBufferCreateInfo stroke_buffer_info{VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO};
-  stroke_buffer_info.size = 1024 * 1024;
-  stroke_buffer_info.usage = VK_BUFFER_USAGE_VERTEX_BUFFER_BIT;
-  stroke_buffer_info.sharingMode = VK_SHARING_MODE_EXCLUSIVE;
-  result = vkCreateBuffer(context_.device(), &stroke_buffer_info, nullptr,
-                          &output.stroke_vertex_buffer);
-  if (result != VK_SUCCESS) {
-    fail(error, "vkCreateBuffer", result);
+  return ensure_stroke_vertex_buffer(output, 1024 * 1024, error);
+}
+
+bool VulkanRenderer::ensure_stroke_vertex_buffer(
+    OutputFrame& output, VkDeviceSize required, std::string* error) {
+  if (required == 0 || (output.stroke_vertex_mapping != nullptr &&
+                       output.stroke_vertex_capacity >= required))
+    return true;
+  VkBuffer buffer = VK_NULL_HANDLE;
+  VkDeviceMemory memory = VK_NULL_HANDLE;
+  void* mapping = nullptr;
+  const auto cleanup = [&] {
+    if (mapping != nullptr) vkUnmapMemory(context_.device(), memory);
+    if (buffer != VK_NULL_HANDLE) vkDestroyBuffer(context_.device(), buffer, nullptr);
+    if (memory != VK_NULL_HANDLE) vkFreeMemory(context_.device(), memory, nullptr);
+  };
+  const auto check = [&](VkResult result, const char* operation) {
+    if (result == VK_SUCCESS) return true;
+    fail(error, operation, result);
+    cleanup();
     return false;
-  }
-  VkMemoryRequirements stroke_memory_requirements{};
-  vkGetBufferMemoryRequirements(context_.device(), output.stroke_vertex_buffer,
-                                &stroke_memory_requirements);
-  VkMemoryAllocateInfo stroke_allocation{VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO};
-  stroke_allocation.allocationSize = stroke_memory_requirements.size;
-  stroke_allocation.memoryTypeIndex = find_memory_type(
-      context_.physical_device(), stroke_memory_requirements.memoryTypeBits,
+  };
+  VkBufferCreateInfo info{VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO};
+  info.size = std::max<VkDeviceSize>(1024 * 1024, required);
+  info.usage = VK_BUFFER_USAGE_VERTEX_BUFFER_BIT;
+  info.sharingMode = VK_SHARING_MODE_EXCLUSIVE;
+  if (!check(vkCreateBuffer(context_.device(), &info, nullptr, &buffer),
+             "vkCreateBuffer(strokes)"))
+    return false;
+  VkMemoryRequirements requirements{};
+  vkGetBufferMemoryRequirements(context_.device(), buffer, &requirements);
+  VkMemoryAllocateInfo allocation{VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO};
+  allocation.allocationSize = requirements.size;
+  allocation.memoryTypeIndex = find_memory_type(
+      context_.physical_device(), requirements.memoryTypeBits,
       VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT);
-  result = vkAllocateMemory(context_.device(), &stroke_allocation, nullptr,
-                            &output.stroke_vertex_memory);
-  if (result != VK_SUCCESS) {
-    fail(error, "vkAllocateMemory", result);
+  if (allocation.memoryTypeIndex == UINT32_MAX) {
+    if (error != nullptr) *error = "no host-visible coherent memory for strokes";
+    cleanup();
     return false;
   }
-  result = vkBindBufferMemory(context_.device(), output.stroke_vertex_buffer,
-                              output.stroke_vertex_memory, 0);
-  if (result == VK_SUCCESS)
-    result = vkMapMemory(context_.device(), output.stroke_vertex_memory, 0,
-                         stroke_memory_requirements.size, 0,
-                         &output.stroke_vertex_mapping);
-  if (result != VK_SUCCESS) {
-    fail(error, "vkMapMemory", result);
+  if (!check(vkAllocateMemory(context_.device(), &allocation, nullptr, &memory),
+             "vkAllocateMemory(strokes)") ||
+      !check(vkBindBufferMemory(context_.device(), buffer, memory, 0),
+             "vkBindBufferMemory(strokes)") ||
+      !check(vkMapMemory(context_.device(), memory, 0, info.size, 0, &mapping),
+             "vkMapMemory(strokes)"))
     return false;
-  }
-  output.stroke_vertex_capacity = stroke_memory_requirements.size;
+  // The caller has waited for this output's draw fence. Keep the previous
+  // allocation intact if any replacement step fails.
+  if (output.stroke_vertex_mapping != nullptr && output.stroke_vertex_memory != VK_NULL_HANDLE)
+    vkUnmapMemory(context_.device(), output.stroke_vertex_memory);
+  if (output.stroke_vertex_buffer != VK_NULL_HANDLE)
+    vkDestroyBuffer(context_.device(), output.stroke_vertex_buffer, nullptr);
+  if (output.stroke_vertex_memory != VK_NULL_HANDLE)
+    vkFreeMemory(context_.device(), output.stroke_vertex_memory, nullptr);
+  output.stroke_vertex_buffer = buffer;
+  output.stroke_vertex_memory = memory;
+  output.stroke_vertex_mapping = mapping;
+  // The VkBuffer's declared size is the usable range, not the allocator's
+  // possibly larger memory requirement.
+  output.stroke_vertex_capacity = info.size;
   return true;
 }
 
@@ -2499,8 +2464,10 @@ bool VulkanRenderer::create_image_resources(OutputFrame& output,
 bool VulkanRenderer::render_output(OutputFrame& output, std::string* error) {
   output.frame_presented = false;
   const auto fence_wait_started = std::chrono::steady_clock::now();
-  VkResult result = vkWaitForFences(context_.device(), 1, &output.in_flight,
-                                    VK_TRUE, kGpuWaitTimeoutNs);
+  VkResult result = output.submission_pending
+      ? vkWaitForFences(context_.device(), 1, &output.in_flight,
+                        VK_TRUE, kGpuWaitTimeoutNs)
+      : VK_SUCCESS;
   record_profile(ProfileStage::fence_wait,
       std::chrono::duration<double, std::milli>(
           std::chrono::steady_clock::now() - fence_wait_started).count());
@@ -2509,6 +2476,30 @@ bool VulkanRenderer::render_output(OutputFrame& output, std::string* error) {
     fail(error, "vkWaitForFences", result);
     return false;
   }
+  output.submission_pending = false;
+  // Reserve space for every stroke before acquiring a swapchain image. Once
+  // acquired, allocation failure would also require retiring that acquisition.
+  const auto& active_commands = output.has_frame_submission
+      ? output.submitted_commands : scene_commands_;
+  std::size_t stroke_vertices = 0;
+  for (const auto& prepared : active_commands) {
+    if (prepared.command.type != PLAINROOT_RENDER_COMMAND_POLYLINE ||
+        !command_targets_output(prepared.command, output))
+      continue;
+    const std::size_t vertices = static_cast<std::size_t>(prepared.command.bar_count) * 2;
+    if (vertices > UINT32_MAX - stroke_vertices) {
+      if (error != nullptr) *error = "stroke vertex count exceeds the draw limit";
+      return false;
+    }
+    stroke_vertices += vertices;
+  }
+  if (stroke_vertices > SIZE_MAX / sizeof(StrokeVertex)) {
+    if (error != nullptr) *error = "stroke vertex buffer size overflows";
+    return false;
+  }
+  if (!ensure_stroke_vertex_buffer(output,
+                                   stroke_vertices * sizeof(StrokeVertex), error))
+    return false;
   for (auto it = output.present_fences.begin(); it != output.present_fences.end();) {
     result = vkGetFenceStatus(context_.device(), *it);
     if (result == VK_NOT_READY) {
@@ -2522,6 +2513,8 @@ bool VulkanRenderer::render_output(OutputFrame& output, std::string* error) {
     vkDestroyFence(context_.device(), *it, nullptr);
     it = output.present_fences.erase(it);
   }
+  if (context_.has_present_fences())
+    output.present_fences.reserve(output.present_fences.size() + 1);
   std::uint32_t image_index = 0;
   result = vkAcquireNextImageKHR(context_.device(), output.swapchain,
                                  kGpuWaitTimeoutNs,
@@ -2540,14 +2533,16 @@ bool VulkanRenderer::render_output(OutputFrame& output, std::string* error) {
   if (result == VK_SUBOPTIMAL_KHR) needs_recreate_ = true;
   const auto retire_acquired_image = [&] {
     needs_recreate_ = true;
+    if (device_lost_) return;
     VkPipelineStageFlags wait_stage = VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT;
     VkSubmitInfo wait_acquire{VK_STRUCTURE_TYPE_SUBMIT_INFO};
     wait_acquire.waitSemaphoreCount = 1;
     wait_acquire.pWaitSemaphores = &output.image_available;
     wait_acquire.pWaitDstStageMask = &wait_stage;
-    if (vkQueueSubmit(context_.queue(), 1, &wait_acquire, VK_NULL_HANDLE) ==
-        VK_SUCCESS)
-      vkQueueWaitIdle(context_.queue());
+    VkResult retire_result = vkQueueSubmit(context_.queue(), 1, &wait_acquire, VK_NULL_HANDLE);
+    if (retire_result == VK_SUCCESS) retire_result = vkQueueWaitIdle(context_.queue());
+    if (retire_result == VK_ERROR_DEVICE_LOST)
+      fail(error, "retiring acquired image", retire_result);
   };
   if (image_index >= output.image_damage.size() ||
       image_index >= output.initialized.size() ||
@@ -2795,15 +2790,16 @@ bool VulkanRenderer::render_output(OutputFrame& output, std::string* error) {
       std::uint32_t first_vertex{};
       std::uint32_t vertex_count{};
       bool has_clip{};
-      int clip_x{};
-      int clip_y{};
-      int clip_width{};
-      int clip_height{};
+      float clip_x{};
+      float clip_y{};
+      float clip_width{};
+      float clip_height{};
     };
     std::vector<StrokeVertex> polyline_vertices;
     std::vector<PolylineDraw> polyline_draws;
     polyline_vertices.reserve(1024);
     polyline_draws.reserve(8);
+    std::size_t recorded_stroke_vertices = 0;
     const auto append_polyline = [&](const PreparedCommand& prepared) {
       const auto& command = prepared.command;
       const std::size_t point_count = command.bar_count;
@@ -2869,19 +2865,19 @@ bool VulkanRenderer::render_output(OutputFrame& output, std::string* error) {
         }
       }
       const auto vertex_count = polyline_vertices.size() - first_vertex;
-      if (polyline_vertices.size() * sizeof(StrokeVertex) >
-          output.stroke_vertex_capacity) {
-        polyline_vertices.resize(first_vertex);
-        return;
-      }
-      polyline_draws.push_back({static_cast<std::uint32_t>(first_vertex),
+      polyline_draws.push_back({static_cast<std::uint32_t>(
+                                   recorded_stroke_vertices + first_vertex),
           static_cast<std::uint32_t>(vertex_count), command.has_clip,
           command.clip_x, command.clip_y, command.clip_width,
           command.clip_height});
     };
     const auto flush_polylines = [&]() {
       if (polyline_vertices.empty()) return;
-      std::memcpy(output.stroke_vertex_mapping, polyline_vertices.data(),
+      // Draw calls read mapped memory when the GPU executes, not when the
+      // calls are recorded. Each painter-order batch needs its own range.
+      auto* destination = static_cast<StrokeVertex*>(output.stroke_vertex_mapping) +
+                          recorded_stroke_vertices;
+      std::memcpy(destination, polyline_vertices.data(),
                   polyline_vertices.size() * sizeof(StrokeVertex));
       vkCmdBindPipeline(output.command_buffer, VK_PIPELINE_BIND_POINT_GRAPHICS,
                         output.stroke_pipeline);
@@ -2896,6 +2892,7 @@ bool VulkanRenderer::render_output(OutputFrame& output, std::string* error) {
                   draw.first_vertex, 0);
       }
       vkCmdSetScissor(output.command_buffer, 0, 1, &scissor);
+      recorded_stroke_vertices += polyline_vertices.size();
       polyline_vertices.clear();
       polyline_draws.clear();
     };
@@ -3056,6 +3053,7 @@ bool VulkanRenderer::render_output(OutputFrame& output, std::string* error) {
       retire_acquired_image();
       return false;
     }
+    output.submission_pending = true;
     output.initialized[image_index] = true;
     output.image_damage[image_index] = {};
     if (texture_upload_recorded) output.texture_uploaded = true;
@@ -3161,6 +3159,7 @@ bool VulkanRenderer::render_output(OutputFrame& output, std::string* error) {
     retire_acquired_image();
     return false;
   }
+  output.submission_pending = true;
   output.initialized[image_index] = true;
   output.image_damage[image_index] = {};
   queue_started = std::chrono::steady_clock::now();
@@ -3192,7 +3191,13 @@ VkResult VulkanRenderer::present_output(OutputFrame& output,
         context_.device(), &fence_info, nullptr, &present_fence);
     if (create_result != VK_SUCCESS) {
       fail(error, "vkCreateFence(present)", create_result);
-      (void)vkQueueWaitIdle(context_.queue());
+      if (!device_lost_) {
+        const auto idle_result = vkQueueWaitIdle(context_.queue());
+        if (idle_result == VK_ERROR_DEVICE_LOST) {
+          fail(error, "vkQueueWaitIdle(after present fence failure)", idle_result);
+          return idle_result;
+        }
+      }
       return create_result;
     }
   }
@@ -3210,6 +3215,12 @@ VkResult VulkanRenderer::present_output(OutputFrame& output,
     present.pNext = &fence_info;
   }
   const VkResult result = vkQueuePresentKHR(context_.queue(), &present);
+  if (result == VK_ERROR_DEVICE_LOST) {
+    fail(error, "vkQueuePresentKHR", result);
+    if (present_fence != VK_NULL_HANDLE)
+      output.present_fences.push_back(present_fence);
+    return result;
+  }
   if (present_fence != VK_NULL_HANDLE) {
     if (result == VK_SUCCESS || result == VK_SUBOPTIMAL_KHR) {
       output.present_fences.push_back(present_fence);

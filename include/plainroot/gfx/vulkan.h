@@ -44,8 +44,9 @@ typedef struct plainroot_gfx_vulkan_target_v1 {
   uint64_t generation;
 } plainroot_gfx_vulkan_target_v1;
 
-/* Count and enumeration form one snapshot. Return nonzero on success; failed
- * queries abort reconciliation and leave the current targets intact. */
+/* Count and enumeration form one snapshot with unique (target_id, user_tag)
+ * pairs. Return nonzero on success; failed queries or duplicate identities
+ * abort reconciliation and leave the current targets intact. */
 typedef int (*plainroot_gfx_vulkan_target_count_fn)(void *user_data,
                                                   size_t *count);
 typedef int (*plainroot_gfx_vulkan_get_target_fn)(

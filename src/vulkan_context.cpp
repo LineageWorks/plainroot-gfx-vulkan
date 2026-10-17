@@ -96,6 +96,23 @@ bool VulkanContext::create_instance(
                    }))
     enabled_extensions.push_back(
         VK_KHR_GET_PHYSICAL_DEVICE_PROPERTIES_2_EXTENSION_NAME);
+  // The device maintenance extension depends on these instance extensions,
+  // including when we only use its presentation fences. Keep the ordinary
+  // swapchain path available when any optional dependency is missing.
+  const auto enabled = [&](const char* name) {
+    return std::any_of(enabled_extensions.begin(), enabled_extensions.end(),
+        [name](const char* extension) { return std::strcmp(extension, name) == 0; });
+  };
+  surface_maintenance_enabled_ = properties2_enabled_ &&
+      enabled(VK_KHR_SURFACE_EXTENSION_NAME) &&
+      has_instance_extension(VK_KHR_GET_SURFACE_CAPABILITIES_2_EXTENSION_NAME) &&
+      has_instance_extension(VK_KHR_SURFACE_MAINTENANCE_1_EXTENSION_NAME);
+  if (surface_maintenance_enabled_) {
+    if (!enabled(VK_KHR_GET_SURFACE_CAPABILITIES_2_EXTENSION_NAME))
+      enabled_extensions.push_back(VK_KHR_GET_SURFACE_CAPABILITIES_2_EXTENSION_NAME);
+    if (!enabled(VK_KHR_SURFACE_MAINTENANCE_1_EXTENSION_NAME))
+      enabled_extensions.push_back(VK_KHR_SURFACE_MAINTENANCE_1_EXTENSION_NAME);
+  }
   VkInstanceCreateInfo create_info{VK_STRUCTURE_TYPE_INSTANCE_CREATE_INFO};
   create_info.pApplicationInfo = &application;
   create_info.enabledExtensionCount = static_cast<std::uint32_t>(enabled_extensions.size());
@@ -143,7 +160,7 @@ bool VulkanContext::select_device(std::span<const VkSurfaceKHR> surfaces,
       if (presents_everywhere) {
         physical_device_ = device;
         queue_family_ = family;
-        present_fences_enabled_ = properties2_enabled_ &&
+        present_fences_enabled_ = surface_maintenance_enabled_ &&
                                   supports_present_fences(instance_, device);
         return true;
       }
@@ -212,6 +229,7 @@ void VulkanContext::shutdown() {
   queue_ = VK_NULL_HANDLE;
   queue_family_ = 0;
   properties2_enabled_ = false;
+  surface_maintenance_enabled_ = false;
   present_fences_enabled_ = false;
 }
 
