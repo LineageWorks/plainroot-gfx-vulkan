@@ -38,6 +38,15 @@ struct VulkanRenderer::RuntimeImage {
 };
 
 struct VulkanRenderer::OutputFrame {
+  struct LayerSurface {
+    VkImage image = VK_NULL_HANDLE;
+    VkDeviceMemory memory = VK_NULL_HANDLE;
+    VkImageView view = VK_NULL_HANDLE;
+    VkFramebuffer framebuffer = VK_NULL_HANDLE;
+    VkDescriptorSet descriptor = VK_NULL_HANDLE;
+    VkImageLayout layout = VK_IMAGE_LAYOUT_UNDEFINED;
+    VkDeviceSize allocation_size = 0;
+  };
   std::uint64_t global_name = 0;
   std::uint64_t generation = 0;
   void* user_tag = nullptr;
@@ -83,11 +92,14 @@ struct VulkanRenderer::OutputFrame {
   VkDescriptorSetLayout text_descriptor_set_layout = VK_NULL_HANDLE;
   VkDescriptorPool text_descriptor_pool = VK_NULL_HANDLE;
   VkDescriptorSet text_descriptor_set = VK_NULL_HANDLE;
+  std::vector<VkDescriptorSet> layer_descriptors;
   VkDescriptorSetLayout descriptor_set_layout = VK_NULL_HANDLE;
   VkDescriptorPool descriptor_pool = VK_NULL_HANDLE;
   VkDescriptorSet descriptor_set = VK_NULL_HANDLE;
   std::vector<VkImageView> swapchain_views;
   std::vector<VkFramebuffer> framebuffers;
+  std::vector<LayerSurface> layer_surfaces;
+  VkDeviceSize layer_memory_bytes = 0;
   // xy: center-crop scale, z: scene brightness, w: reserved.
   std::array<float, 4> scene_parameters{1.0F, 1.0F, 1.0F, 0.0F};
   bool texture_uploaded = false;

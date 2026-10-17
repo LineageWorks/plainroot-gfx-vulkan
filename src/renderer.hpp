@@ -115,6 +115,8 @@ class VulkanRenderer final {
   bool create_staging_buffer(OutputFrame& output, std::string* error);
   bool create_image_resources(OutputFrame& output, std::string* error);
   bool create_solid_resources(OutputFrame& output, std::string* error);
+  bool ensure_layer_surfaces(OutputFrame& output, std::size_t count,
+                             std::string* error);
   bool ensure_stroke_vertex_buffer(OutputFrame& output, VkDeviceSize required,
                                     std::string* error);
   bool create_text_resources(OutputFrame& output, std::string* error);

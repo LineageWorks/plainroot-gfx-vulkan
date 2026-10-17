@@ -2045,6 +2045,120 @@ bool VulkanRenderer::create_solid_resources(OutputFrame& output,
   return ensure_stroke_vertex_buffer(output, 1024 * 1024, error);
 }
 
+bool VulkanRenderer::ensure_layer_surfaces(OutputFrame& output,
+                                           std::size_t count,
+                                           std::string* error) {
+  constexpr std::size_t kMaximumLayerDepth = 16;
+  constexpr VkDeviceSize kMaximumLayerBytes = 128ULL * 1024ULL * 1024ULL;
+  if (count > kMaximumLayerDepth || count > output.layer_descriptors.size()) {
+    if (error) *error = "render layer nesting exceeds the Vulkan backend limit";
+    return false;
+  }
+  if (count <= output.layer_surfaces.size()) return true;
+  try {
+    output.layer_surfaces.reserve(count);
+  } catch (const std::bad_alloc&) {
+    if (error) *error = "unable to allocate render layer bookkeeping";
+    return false;
+  }
+  for (std::size_t index = output.layer_surfaces.size(); index < count; ++index) {
+    OutputFrame::LayerSurface layer{};
+    layer.descriptor = output.layer_descriptors[index];
+    const auto release_layer = [&] {
+      if (layer.framebuffer)
+        vkDestroyFramebuffer(context_.device(), layer.framebuffer, nullptr);
+      if (layer.view) vkDestroyImageView(context_.device(), layer.view, nullptr);
+      if (layer.image) vkDestroyImage(context_.device(), layer.image, nullptr);
+      if (layer.memory) vkFreeMemory(context_.device(), layer.memory, nullptr);
+    };
+    VkImageCreateInfo image_info{VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO};
+    image_info.imageType = VK_IMAGE_TYPE_2D;
+    image_info.format = output.format;
+    image_info.extent = {output.extent.width, output.extent.height, 1};
+    image_info.mipLevels = 1;
+    image_info.arrayLayers = 1;
+    image_info.samples = VK_SAMPLE_COUNT_1_BIT;
+    image_info.tiling = VK_IMAGE_TILING_OPTIMAL;
+    image_info.usage = VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT |
+                       VK_IMAGE_USAGE_SAMPLED_BIT;
+    image_info.sharingMode = VK_SHARING_MODE_EXCLUSIVE;
+    VkResult result = vkCreateImage(context_.device(), &image_info, nullptr,
+                                    &layer.image);
+    if (result != VK_SUCCESS) {
+      fail(error, "vkCreateImage(layer)", result);
+      release_layer();
+      return false;
+    }
+    VkMemoryRequirements requirements{};
+    vkGetImageMemoryRequirements(context_.device(), layer.image, &requirements);
+    if (requirements.size > kMaximumLayerBytes - output.layer_memory_bytes) {
+      if (error) *error = "render layers exceed the 128 MiB intermediate memory budget";
+      release_layer();
+      return false;
+    }
+    const auto memory_type = find_memory_type(context_.physical_device(),
+        requirements.memoryTypeBits, VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT);
+    if (memory_type == std::numeric_limits<std::uint32_t>::max()) {
+      if (error) *error = "no device-local memory for render layer";
+      release_layer();
+      return false;
+    }
+    VkMemoryAllocateInfo allocation{VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO};
+    allocation.allocationSize = requirements.size;
+    allocation.memoryTypeIndex = memory_type;
+    result = vkAllocateMemory(context_.device(), &allocation, nullptr,
+                              &layer.memory);
+    if (result == VK_SUCCESS)
+      result = vkBindImageMemory(context_.device(), layer.image, layer.memory, 0);
+    if (result != VK_SUCCESS) {
+      fail(error, "allocating render layer image", result);
+      release_layer();
+      return false;
+    }
+    layer.allocation_size = requirements.size;
+    VkImageViewCreateInfo view_info{VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO};
+    view_info.image = layer.image;
+    view_info.viewType = VK_IMAGE_VIEW_TYPE_2D;
+    view_info.format = output.format;
+    view_info.subresourceRange.aspectMask = VK_IMAGE_ASPECT_COLOR_BIT;
+    view_info.subresourceRange.levelCount = 1;
+    view_info.subresourceRange.layerCount = 1;
+    result = vkCreateImageView(context_.device(), &view_info, nullptr,
+                               &layer.view);
+    if (result != VK_SUCCESS) {
+      fail(error, "vkCreateImageView(layer)", result);
+      release_layer();
+      return false;
+    }
+    VkFramebufferCreateInfo framebuffer{VK_STRUCTURE_TYPE_FRAMEBUFFER_CREATE_INFO};
+    framebuffer.renderPass = output.render_pass;
+    framebuffer.attachmentCount = 1;
+    framebuffer.pAttachments = &layer.view;
+    framebuffer.width = output.extent.width;
+    framebuffer.height = output.extent.height;
+    framebuffer.layers = 1;
+    result = vkCreateFramebuffer(context_.device(), &framebuffer, nullptr,
+                                 &layer.framebuffer);
+    if (result != VK_SUCCESS) {
+      fail(error, "vkCreateFramebuffer(layer)", result);
+      release_layer();
+      return false;
+    }
+    const VkDescriptorImageInfo descriptor{
+        text_atlas_sampler_, layer.view, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL};
+    VkWriteDescriptorSet write{VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET};
+    write.dstSet = layer.descriptor;
+    write.dstBinding = 0;
+    write.descriptorCount = 1;
+    write.descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
+    write.pImageInfo = &descriptor;
+    vkUpdateDescriptorSets(context_.device(), 1, &write, 0, nullptr);
+    output.layer_memory_bytes += requirements.size;
+    output.layer_surfaces.push_back(layer);
+  }
+  return true;
+}
+
 bool VulkanRenderer::ensure_stroke_vertex_buffer(
     OutputFrame& output, VkDeviceSize required, std::string* error) {
   if (required == 0 || (output.stroke_vertex_mapping != nullptr &&
@@ -2151,9 +2265,11 @@ bool VulkanRenderer::create_text_resources(OutputFrame& output,
     fail(error, "vkCreateDescriptorSetLayout", result);
     return false;
   }
-  VkDescriptorPoolSize pool_size{VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 1};
+  constexpr std::uint32_t kMaximumLayerDepth = 16;
+  VkDescriptorPoolSize pool_size{VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER,
+                                  1 + kMaximumLayerDepth};
   VkDescriptorPoolCreateInfo pool_info{VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO};
-  pool_info.maxSets = 1;
+  pool_info.maxSets = 1 + kMaximumLayerDepth;
   pool_info.poolSizeCount = 1;
   pool_info.pPoolSizes = &pool_size;
   result = vkCreateDescriptorPool(context_.device(), &pool_info, nullptr,
@@ -2170,6 +2286,25 @@ bool VulkanRenderer::create_text_resources(OutputFrame& output,
                                     &output.text_descriptor_set);
   if (result != VK_SUCCESS) {
     fail(error, "vkAllocateDescriptorSets", result);
+    return false;
+  }
+  std::array<VkDescriptorSetLayout, kMaximumLayerDepth> layer_layouts{};
+  layer_layouts.fill(output.text_descriptor_set_layout);
+  try {
+    output.layer_descriptors.resize(kMaximumLayerDepth);
+  } catch (const std::bad_alloc&) {
+    if (error) *error = "unable to allocate render layer descriptor handles";
+    return false;
+  }
+  VkDescriptorSetAllocateInfo layer_allocate{
+      VK_STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO};
+  layer_allocate.descriptorPool = output.text_descriptor_pool;
+  layer_allocate.descriptorSetCount = kMaximumLayerDepth;
+  layer_allocate.pSetLayouts = layer_layouts.data();
+  result = vkAllocateDescriptorSets(context_.device(), &layer_allocate,
+                                    output.layer_descriptors.data());
+  if (result != VK_SUCCESS) {
+    fail(error, "vkAllocateDescriptorSets(layer)", result);
     return false;
   }
   VkDescriptorImageInfo image_info{text_atlas_sampler_, text_atlas_view_,
@@ -2492,7 +2627,16 @@ bool VulkanRenderer::render_output(OutputFrame& output, std::string* error) {
   const auto& active_commands = output.has_frame_submission
       ? output.submitted_commands : scene_commands_;
   std::size_t stroke_vertices = 0;
+  std::size_t layer_depth = 0;
+  std::size_t maximum_layer_depth = 0;
   for (const auto& prepared : active_commands) {
+    if (!command_targets_output(prepared.command, output)) continue;
+    if (prepared.command.type == PLAINROOT_RENDER_COMMAND_PUSH_LAYER) {
+      maximum_layer_depth = std::max(maximum_layer_depth, ++layer_depth);
+    } else if (prepared.command.type == PLAINROOT_RENDER_COMMAND_POP_LAYER &&
+               layer_depth != 0) {
+      --layer_depth;
+    }
     if (prepared.command.type != PLAINROOT_RENDER_COMMAND_POLYLINE ||
         !command_targets_output(prepared.command, output))
       continue;
@@ -2510,6 +2654,7 @@ bool VulkanRenderer::render_output(OutputFrame& output, std::string* error) {
   if (!ensure_stroke_vertex_buffer(output,
                                    stroke_vertices * sizeof(StrokeVertex), error))
     return false;
+  if (!ensure_layer_surfaces(output, maximum_layer_depth, error)) return false;
   for (auto it = output.present_fences.begin(); it != output.present_fences.end();) {
     result = vkGetFenceStatus(context_.device(), *it);
     if (result == VK_NOT_READY) {
@@ -3327,6 +3472,23 @@ void VulkanRenderer::destroy_output_frame(OutputFrame& output) {
   for (const auto framebuffer : output.framebuffers)
     if (framebuffer != VK_NULL_HANDLE)
       vkDestroyFramebuffer(context_.device(), framebuffer, nullptr);
+  for (const auto& layer : output.layer_surfaces)
+    if (layer.framebuffer != VK_NULL_HANDLE)
+      vkDestroyFramebuffer(context_.device(), layer.framebuffer, nullptr);
+  // Descriptor sets must stop referring to layer views before those views are
+  // destroyed. Output teardown only runs after the owning frame is idle.
+  if (output.text_descriptor_pool != VK_NULL_HANDLE) {
+    vkDestroyDescriptorPool(context_.device(), output.text_descriptor_pool, nullptr);
+    output.text_descriptor_pool = VK_NULL_HANDLE;
+  }
+  for (const auto& layer : output.layer_surfaces) {
+    if (layer.view != VK_NULL_HANDLE)
+      vkDestroyImageView(context_.device(), layer.view, nullptr);
+    if (layer.image != VK_NULL_HANDLE)
+      vkDestroyImage(context_.device(), layer.image, nullptr);
+    if (layer.memory != VK_NULL_HANDLE)
+      vkFreeMemory(context_.device(), layer.memory, nullptr);
+  }
   for (const auto view : output.swapchain_views)
     if (view != VK_NULL_HANDLE) vkDestroyImageView(context_.device(), view, nullptr);
   if (output.stroke_vertex_mapping != nullptr &&
@@ -3353,8 +3515,6 @@ void VulkanRenderer::destroy_output_frame(OutputFrame& output) {
     vkDestroyPipelineLayout(context_.device(), output.solid_pipeline_layout, nullptr);
   if (output.text_pipeline_layout != VK_NULL_HANDLE)
     vkDestroyPipelineLayout(context_.device(), output.text_pipeline_layout, nullptr);
-  if (output.text_descriptor_pool != VK_NULL_HANDLE)
-    vkDestroyDescriptorPool(context_.device(), output.text_descriptor_pool, nullptr);
   if (output.text_descriptor_set_layout != VK_NULL_HANDLE)
     vkDestroyDescriptorSetLayout(context_.device(), output.text_descriptor_set_layout, nullptr);
   if (output.descriptor_pool != VK_NULL_HANDLE)
