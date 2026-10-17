@@ -673,6 +673,10 @@ bool VulkanRenderer::submit_frame_v2(const plainroot_gfx_vulkan_frame_v2& frame,
       *error = "frame requires a ready renderer, target, command list, and positive finite scale";
     return false;
   }
+  if (!plainroot_render_command_list_v2_validate(frame.commands)) {
+    if (error != nullptr) *error = "frame has invalid or unbalanced render-layer scopes";
+    return false;
+  }
   auto output_it = std::find_if(outputs_.begin(), outputs_.end(),
       [&](const auto& output) {
         return output->global_name == frame.target_id &&
@@ -695,6 +699,12 @@ bool VulkanRenderer::submit_frame_v2(const plainroot_gfx_vulkan_frame_v2& frame,
       source.struct_size = sizeof(source);
       if (!plainroot_render_command_list_v2_get(frame.commands, index, &source)) {
         if (error != nullptr) *error = "unable to read frame command";
+        return false;
+      }
+      if (source.base.type == PLAINROOT_RENDER_COMMAND_PUSH_LAYER ||
+          source.base.type == PLAINROOT_RENDER_COMMAND_POP_LAYER) {
+        if (error != nullptr)
+          *error = "isolated render layers are not supported by this Vulkan backend yet";
         return false;
       }
       auto command = source.base;
