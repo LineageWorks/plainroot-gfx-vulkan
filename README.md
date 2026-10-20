@@ -78,12 +78,13 @@ API:
   or owned by the renderer and must remain a stable value while submitted
   commands refer to it.
 
-Before `plainroot-toolkit` integrates this API broadly, validate these contracts
-with a small resizable-window consumer and exercise target recreation,
-fractional scales, image updates, and text layout. Keep input, accessibility,
-and paragraph layout policy in their appropriate shared layers.
+`plainroot-toolkit` consumes this API for interactive windows and coordinates
+rendering with `plainroot-wayland` and `plainroot-ui`. The renderer's regression
+and integration suites cover target recreation, fractional scales, image
+updates, and text layout. Keep input, accessibility, and paragraph layout
+policy in their appropriate shared layers.
 `plainroot-wayland` remains the owner of surfaces, input, output scale, and
-native lifecycle; `plainroot-toolkit` will coordinate those services with UI and
+native lifecycle; `plainroot-toolkit` coordinates those services with UI and
 rendering.
 
 Build and install after `plainroot-render`:
@@ -146,7 +147,7 @@ layer must be installed separately before making that claim.
 
 Meson installs the shared library, public headers, pkg-config metadata, and
 SPIR-V shaders under `share/plainroot-gfx-vulkan/shaders`. Consumers should
-depend on `plainroot-gfx-vulkan >= 0.1.0` through Meson/pkg-config.
+depend on `plainroot-gfx-vulkan >= 0.4.0` through Meson/pkg-config.
 
 For development runs that use an uninstalled renderer build, set
 `PLAINROOT_GFX_VULKAN_SHADER_DIR` to that build's `shaders` directory. This
