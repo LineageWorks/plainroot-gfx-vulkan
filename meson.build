@@ -67,7 +67,7 @@ text_tests = executable(
   'plainroot-gfx-vulkan-text-tests',
   ['tests/text_test.cpp', 'src/text_atlas.cpp'],
   include_directories: include_directories('src'),
-  dependencies: [freetype_dep, harfbuzz_dep, render_dep],
+  dependencies: [freetype_dep, harfbuzz_dep, render_dep, core_dep],
 )
 test('Vulkan text atlas allocation', text_tests)
 context_tests = executable(

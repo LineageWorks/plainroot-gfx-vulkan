@@ -6,10 +6,11 @@
 #include <hb-ft.h>
 #include <hb.h>
 
+#include <plainroot/core/filesystem.hpp>
+
 #include <algorithm>
 #include <cmath>
 #include <climits>
-#include <filesystem>
 #include <limits>
 #include <new>
 #include <utility>
@@ -82,8 +83,12 @@ bool TextAtlas::configure(const std::vector<std::string>& font_paths,
     };
   }
   for (const auto& path : candidates) {
+    plainroot::core::filesystem::Metadata metadata;
+    const auto stat_result =
+        plainroot::core::filesystem::stat(path, metadata, true);
     FT_Face face = nullptr;
-    if (!std::filesystem::exists(path) ||
+    if (stat_result != PLAINROOT_CORE_FS_OK ||
+        metadata.kind != PLAINROOT_CORE_FS_ENTRY_REGULAR_FILE ||
         FT_New_Face(static_cast<FT_Library>(library_), path.c_str(), 0, &face) != 0)
       continue;
     hb_font_t* hb_font = hb_ft_font_create(face, nullptr);
