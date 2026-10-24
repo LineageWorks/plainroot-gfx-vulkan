@@ -2,6 +2,8 @@
 #include "polygon_mesh.hpp"
 #include "solid_shape.hpp"
 
+#include <plainroot/core/filesystem.hpp>
+
 #include <dlfcn.h>
 
 #include <algorithm>
@@ -11,9 +13,7 @@
 #include <chrono>
 #include <cstdlib>
 #include <cstring>
-#include <fstream>
 #include <filesystem>
-#include <iterator>
 #include <limits>
 #include <sstream>
 #include <string_view>
@@ -188,15 +188,16 @@ bool read_shader(const char* name, std::vector<std::uint32_t>* code,
                             name);
   }
   for (const auto& path : candidates) {
-    std::ifstream file(path, std::ios::binary | std::ios::ate);
-    if (!file) continue;
-    const auto size = file.tellg();
-    if (size <= 0 || size % static_cast<std::streamoff>(sizeof(std::uint32_t)) != 0)
+    plainroot::core::filesystem::Buffer shader_buffer;
+    const auto read_result = plainroot::core::filesystem::read_bytes(
+        path.native(), shader_buffer);
+    if (read_result != PLAINROOT_CORE_FS_OK) continue;
+    const auto bytes = shader_buffer.bytes();
+    if (bytes.empty() || bytes.size() % sizeof(std::uint32_t) != 0)
       continue;
-    code->resize(static_cast<std::size_t>(size) / sizeof(std::uint32_t));
-    file.seekg(0);
-    file.read(reinterpret_cast<char*>(code->data()), size);
-    if (file) return true;
+    code->resize(bytes.size() / sizeof(std::uint32_t));
+    std::memcpy(code->data(), bytes.data(), bytes.size());
+    return true;
   }
   if (error != nullptr) *error = "unable to find Vulkan shader: " + std::string(name);
   return false;

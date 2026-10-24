@@ -14,6 +14,7 @@ project(
 
 vulkan_dep = dependency('vulkan', version: '>= 1.2')
 render_dep = dependency('plainroot-render', version: '>= 0.6.0')
+core_dep = dependency('plainroot-core', version: '>= 0.3.0')
 freetype_dep = dependency('freetype2', version: '>= 2.10')
 harfbuzz_dep = dependency('harfbuzz', version: '>= 2.6')
 wayland_client_dep = dependency('wayland-client', version: '>= 1.22', required: false)
@@ -42,7 +43,8 @@ gfx_library = library(
     '-DPLAINROOT_GFX_VULKAN_SHADER_DIR="' + shader_install_dir + '"',
     '-fvisibility-inlines-hidden',
   ],
-  dependencies: [vulkan_dep, render_dep, freetype_dep, harfbuzz_dep, dl_dep],
+  dependencies: [vulkan_dep, render_dep, core_dep, freetype_dep,
+                 harfbuzz_dep, dl_dep],
   version: meson.project_version(),
   soversion: '0',
   gnu_symbol_visibility: 'hidden',
@@ -58,7 +60,7 @@ pkg.generate(
   description: 'Vulkan rendering backend for PlainrootDE',
   version: meson.project_version(),
   subdirs: '.',
-  requires: ['plainroot-render >= 0.6.0', 'vulkan'],
+  requires: ['plainroot-render >= 0.6.0', 'plainroot-core >= 0.3.0', 'vulkan'],
 )
 
 text_tests = executable(
@@ -82,7 +84,8 @@ renderer_regression_tests = executable(
    'src/text_atlas_gpu.cpp', 'src/vulkan_context.cpp', 'src/text_atlas.cpp'],
   include_directories: include_directories('src', 'include'),
   cpp_args: ['-DPLAINROOT_GFX_VULKAN_SHADER_DIR="unused-test-shaders"'],
-  dependencies: [vulkan_dep, render_dep, freetype_dep, harfbuzz_dep, dl_dep],
+  dependencies: [vulkan_dep, render_dep, core_dep, freetype_dep,
+                 harfbuzz_dep, dl_dep],
   override_options: ['b_ndebug=false'],
 )
 foreach scenario : ['uploads', 'draws', 'legacy-redraw', 'extended-redraw',
@@ -103,7 +106,8 @@ renderer_pixel_tests = executable(
     '-DPLAINROOT_GFX_VULKAN_SHADER_DIR="' + meson.current_build_dir() / 'shaders' + '"',
     '-DPLAINROOT_TEST_FONT_PATH="' + meson.current_source_dir() / 'tests/assets/coverage.bdf' + '"',
   ],
-  dependencies: [vulkan_dep, render_dep, freetype_dep, harfbuzz_dep, dl_dep],
+  dependencies: [vulkan_dep, render_dep, core_dep, freetype_dep,
+                 harfbuzz_dep, dl_dep],
 )
 foreach scenario : ['strokes', 'blending', 'glyphs', 'arcs', 'waves']
   test('Vulkan pixels - ' + scenario, renderer_pixel_tests, args: [scenario],
