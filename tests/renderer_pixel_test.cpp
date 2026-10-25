@@ -412,6 +412,63 @@ void layers(plainroot::graphics::RendererPixelTest& test) {
   test.expect(95, 33, {128, 0, 0, 128});
   test.expect(33, 33, {0, 0, 0, 0});
   test.expect(64, 64, {0, 0, 0, 0});
+
+  auto grouped_text =
+      layer_scope(PLAINROOT_RENDER_COMMAND_PUSH_LAYER, 0, 0, .5F);
+  auto glyph = shape(PLAINROOT_RENDER_COMMAND_TEXT, 20, 25, 30, 16,
+                     {1, .5F, 0, 1});
+  glyph.base.text = "I";
+  glyph.base.font_size = 8;
+  test.render({grouped_text, glyph, pop});
+  test.expect(21, 22, {128, 64, 0, 128});
+  test.expect(18, 22, {0, 0, 0, 0});
+
+  const std::array<double, 10> gradient_stops = {
+      0.0, 0.0, 1.0, 0.0, 1.0, 1.0, 0.0, 1.0, 0.0, 1.0};
+  auto gradient = shape(PLAINROOT_RENDER_COMMAND_GRADIENT_RECTANGLE,
+                        8, 8, 80, 80, {1, 1, 1, 1});
+  gradient.base.bar_channel = 1;
+  gradient.base.bar_count = 2;
+  gradient.base.spectrum = gradient_stops.data();
+  gradient.base.spectrum_count = gradient_stops.size();
+  gradient.uv[0] = 0.0F;
+  gradient.uv[1] = 0.5F;
+  gradient.uv[2] = 1.0F;
+  gradient.uv[3] = 0.5F;
+  test.render({grouped_text, gradient, pop});
+  test.expect(48, 48, {0, 128, 0, 128});
+  test.expect(4, 48, {0, 0, 0, 0});
+
+  const std::array<double, 12> polyline_points = {
+      12, 24, 0, 1, 0, 1, 100, 24, 0, 1, 0, 1};
+  auto polyline = shape(PLAINROOT_RENDER_COMMAND_POLYLINE,
+                        8, 8, 112, 48, {1, 1, 1, 1});
+  polyline.base.corner_radius = 8;
+  polyline.base.bar_count = 2;
+  polyline.base.spectrum = polyline_points.data();
+  polyline.base.spectrum_count = polyline_points.size();
+  test.render({grouped_text, polyline, pop});
+  test.expect(64, 32, {0, 128, 0, 128}, 10);
+
+  const std::array<std::uint8_t, 16> image_pixels = {
+      255, 0, 0, 255, 255, 0, 0, 255,
+      255, 0, 0, 255, 255, 0, 0, 255};
+  plainroot_gfx_vulkan_image_data_v1 image_data{};
+  image_data.struct_size = sizeof(image_data);
+  image_data.width = 2;
+  image_data.height = 2;
+  image_data.rgba = image_pixels.data();
+  image_data.byte_count = image_pixels.size();
+  plainroot_render_image_id image_id = 0;
+  require(test.renderer.create_image(image_data, &image_id, &test.error),
+          test.error);
+  auto image = shape(PLAINROOT_RENDER_COMMAND_IMAGE, 16, 16, 64, 64,
+                     {1, 1, 1, 1});
+  image.image_id = image_id;
+  image.uv[2] = 1.0F;
+  image.uv[3] = 1.0F;
+  test.render({grouped_text, image, pop});
+  test.expect(48, 48, {128, 0, 0, 128});
 }
 } // namespace
 
