@@ -281,6 +281,12 @@ plainroot_render_command_v2 shape(unsigned type, float x, float y, float w, floa
   std::copy(color.begin(), color.end(), command.base.color);
   return command;
 }
+plainroot_render_command_v2 layer_scope(unsigned type, float x = 0.0F,
+                                         float y = 0.0F,
+                                         float opacity = 0.0F) {
+  auto command = shape(type, x, y, 0.0F, 0.0F, {0, 0, 0, opacity});
+  return command;
+}
 void strokes(plainroot::graphics::RendererPixelTest& test) {
   const double red[] = {8, 20, 1, 0, 0, 1, 112, 20, 1, 0, 0, 1};
   const double blue[] = {8, 70, 0, 0, 1, 1, 112, 70, 0, 0, 1, 1};
@@ -359,6 +365,54 @@ void waves(plainroot::graphics::RendererPixelTest& test) {
   test.expect(64, 64, {0, 0, 0, 0});
   test.expect(110, 64, {0, 0, 0, 0});
 }
+void layers(plainroot::graphics::RendererPixelTest& test) {
+  auto group = layer_scope(PLAINROOT_RENDER_COMMAND_PUSH_LAYER, 0, 0, .5F);
+  const auto red = shape(PLAINROOT_RENDER_COMMAND_RECTANGLE, 8, 8, 80, 80,
+                         {1, 0, 0, 1});
+  const auto blue = shape(PLAINROOT_RENDER_COMMAND_RECTANGLE, 40, 40, 80, 80,
+                          {0, 0, 1, 1});
+  const auto pop = layer_scope(PLAINROOT_RENDER_COMMAND_POP_LAYER);
+  test.render({group, red, blue, pop});
+  test.expect(20, 20, {128, 0, 0, 128});
+  // The overlap is first resolved inside the group, then receives opacity once.
+  test.expect(60, 60, {0, 0, 128, 128});
+  test.expect(100, 100, {0, 0, 128, 128});
+  test.expect(4, 4, {0, 0, 0, 0});
+
+  auto clipped = layer_scope(PLAINROOT_RENDER_COMMAND_PUSH_LAYER, 10, 5, 1);
+  clipped.base.has_clip = 1;
+  clipped.base.clip_x = 20;
+  clipped.base.clip_y = 20;
+  clipped.base.clip_width = 40;
+  clipped.base.clip_height = 40;
+  const auto translated = shape(PLAINROOT_RENDER_COMMAND_RECTANGLE, 0, 0,
+                                100, 100, {1, 0, 0, 1});
+  test.render({clipped, translated, pop});
+  test.expect(25, 25, {255, 0, 0, 255});
+  test.expect(15, 25, {0, 0, 0, 0});
+  test.expect(65, 25, {0, 0, 0, 0});
+  test.expect(25, 15, {0, 0, 0, 0});
+
+  auto outer = layer_scope(PLAINROOT_RENDER_COMMAND_PUSH_LAYER, 3, 4, .5F);
+  auto inner = layer_scope(PLAINROOT_RENDER_COMMAND_PUSH_LAYER, 5, 6, .5F);
+  const auto green = shape(PLAINROOT_RENDER_COMMAND_RECTANGLE, 0, 0, 80, 80,
+                           {0, 1, 0, 1});
+  test.render({outer, inner, green, pop, pop});
+  test.expect(40, 40, {0, 64, 0, 64});
+  test.expect(4, 4, {0, 0, 0, 0});
+
+  auto custom_drawing =
+      layer_scope(PLAINROOT_RENDER_COMMAND_PUSH_LAYER, 0, 0, .5F);
+  auto arc = shape(PLAINROOT_RENDER_COMMAND_ARC, 16, 16, 96, 96,
+                   {1, 0, 0, 1});
+  arc.base.corner_radius = 8;
+  arc.uv[0] = .75F;
+  arc.uv[1] = .25F;
+  test.render({custom_drawing, arc, pop});
+  test.expect(95, 33, {128, 0, 0, 128});
+  test.expect(33, 33, {0, 0, 0, 0});
+  test.expect(64, 64, {0, 0, 0, 0});
+}
 } // namespace
 
 int main(int argc, char** argv) {
@@ -371,6 +425,7 @@ int main(int argc, char** argv) {
     else if (scenario == "glyphs") glyphs(test);
     else if (scenario == "arcs") arcs(test);
     else if (scenario == "waves") waves(test);
+    else if (scenario == "layers") layers(test);
     else throw std::runtime_error("unknown pixel test scenario");
     return 0;
   } catch (const std::exception& error) {
