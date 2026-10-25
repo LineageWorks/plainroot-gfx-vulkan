@@ -510,6 +510,20 @@ void layers(plainroot::graphics::RendererPixelTest& test) {
   test.expect(100, 100, {0, 0, 128, 128});
   test.expect(4, 4, {0, 0, 0, 0});
 
+  // Shared-axis page transitions emit separate sibling scopes for the
+  // outgoing and incoming pages. Reusing a layer surface must preserve both
+  // contributions in order instead of clearing or replacing the first page.
+  auto outgoing = layer_scope(PLAINROOT_RENDER_COMMAND_PUSH_LAYER, 0, 0, .5F);
+  auto incoming = layer_scope(PLAINROOT_RENDER_COMMAND_PUSH_LAYER, 0, 0, .5F);
+  const auto outgoing_content = shape(PLAINROOT_RENDER_COMMAND_RECTANGLE,
+                                     8, 8, 80, 80, {1, 0, 0, 1});
+  const auto incoming_content = shape(PLAINROOT_RENDER_COMMAND_RECTANGLE,
+                                     8, 8, 80, 80, {0, 0, 1, 1});
+  test.render({outgoing, outgoing_content, pop,
+               incoming, incoming_content, pop});
+  test.expect(40, 40, {64, 0, 128, 192});
+  test.expect(4, 4, {0, 0, 0, 0});
+
   auto clipped = layer_scope(PLAINROOT_RENDER_COMMAND_PUSH_LAYER, 10, 5, 1);
   clipped.base.has_clip = 1;
   clipped.base.clip_x = 20;
