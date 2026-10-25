@@ -17,7 +17,6 @@ VkQueue test_queue{};
 std::uint32_t next_image = 0;
 std::uint32_t presented_image = 0;
 constexpr std::uint32_t image_count = 3;
-constexpr std::uint32_t side = 128;
 
 void require(bool condition, const std::string& message) {
   if (!condition) throw std::runtime_error(message);
@@ -61,12 +60,15 @@ VKAPI_ATTR VkResult VKAPI_CALL vkQueuePresentKHR(
 namespace plainroot::graphics {
 struct RendererPixelTest {
   VulkanRenderer renderer{{}, {}, {}};
-  std::array<VkImage, image_count> images{};
-  std::array<VkDeviceMemory, image_count> image_memory{};
+  std::vector<VkImage> images;
+  std::vector<VkDeviceMemory> image_memory;
   VkBuffer read_buffer{};
   VkDeviceMemory read_memory{};
   VkCommandBuffer copy_command{};
   VkFence copy_fence{};
+  std::uint32_t width = 128;
+  std::uint32_t height = 128;
+  std::uint64_t target_generation = 1;
   std::vector<std::uint8_t> pixels;
   std::string error;
 
@@ -77,12 +79,11 @@ struct RendererPixelTest {
     for (auto& output : renderer.outputs_) renderer.destroy_output_frame(*output);
     renderer.outputs_.clear();
     if (copy_fence) vkDestroyFence(device, copy_fence, nullptr);
-    if (read_buffer) vkDestroyBuffer(device, read_buffer, nullptr);
-    if (read_memory) vkFreeMemory(device, read_memory, nullptr);
-    for (std::size_t i = 0; i < image_count; ++i) {
-      if (images[i]) vkDestroyImage(device, images[i], nullptr);
-      if (image_memory[i]) vkFreeMemory(device, image_memory[i], nullptr);
-    }
+    if (copy_command)
+      vkFreeCommandBuffers(device, renderer.context_.command_pool(), 1,
+                           &copy_command);
+    destroy_readback_resources();
+    destroy_target_images();
     // The renderer destroys its atlas/uploads before the context and command pool.
   }
 
@@ -102,6 +103,128 @@ struct RendererPixelTest {
     info.memoryTypeIndex = memory_type(requirements.memoryTypeBits, flags);
     check(vkAllocateMemory(renderer.context_.device(), &info, nullptr, memory), "allocate");
   }
+
+  VkDeviceSize target_byte_count() const {
+    return static_cast<VkDeviceSize>(width) * height * 4;
+  }
+
+  void destroy_target_images() {
+    const auto device = renderer.context_.device();
+    for (std::size_t i = 0; i < images.size(); ++i) {
+      if (images[i]) vkDestroyImage(device, images[i], nullptr);
+      if (i < image_memory.size() && image_memory[i])
+        vkFreeMemory(device, image_memory[i], nullptr);
+    }
+    images.clear();
+    image_memory.clear();
+  }
+
+  void destroy_readback_resources() {
+    const auto device = renderer.context_.device();
+    if (read_buffer) vkDestroyBuffer(device, read_buffer, nullptr);
+    if (read_memory) vkFreeMemory(device, read_memory, nullptr);
+    read_buffer = VK_NULL_HANDLE;
+    read_memory = VK_NULL_HANDLE;
+  }
+
+  void create_target_frame(std::uint32_t target_width,
+                           std::uint32_t target_height,
+                           std::uint64_t generation) {
+    auto output = std::make_unique<VulkanRenderer::OutputFrame>();
+    renderer.outputs_.push_back(std::move(output));
+    auto& target = *renderer.outputs_.back();
+    target.global_name = 1;
+    target.generation = target.surface_generation = generation;
+    target.extent = {target_width, target_height};
+    target.target_width = target_width;
+    target.target_height = target_height;
+    target.format = VK_FORMAT_R8G8B8A8_UNORM;
+    target.final_layout = VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL;
+    target.transparent_target = true;
+    target.initialized.assign(image_count, false);
+    target.image_damage.resize(image_count);
+    target.render_finished.resize(image_count);
+
+    images.assign(image_count, VK_NULL_HANDLE);
+    image_memory.assign(image_count, VK_NULL_HANDLE);
+    const auto device = renderer.context_.device();
+    VkSemaphoreCreateInfo semaphore{};
+    semaphore.sType = VK_STRUCTURE_TYPE_SEMAPHORE_CREATE_INFO;
+    check(vkCreateSemaphore(device, &semaphore, nullptr,
+                            &target.image_available), "acquire semaphore");
+    VkFenceCreateInfo fence{};
+    fence.sType = VK_STRUCTURE_TYPE_FENCE_CREATE_INFO;
+    check(vkCreateFence(device, &fence, nullptr, &target.in_flight), "draw fence");
+
+    VkCommandBufferAllocateInfo command{};
+    command.sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_ALLOCATE_INFO;
+    command.commandPool = renderer.context_.command_pool();
+    command.level = VK_COMMAND_BUFFER_LEVEL_PRIMARY;
+    command.commandBufferCount = 1;
+    check(vkAllocateCommandBuffers(device, &command, &target.command_buffer),
+          "draw command");
+
+    for (std::size_t i = 0; i < image_count; ++i) {
+      VkImageCreateInfo info{};
+      info.sType = VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO;
+      info.imageType = VK_IMAGE_TYPE_2D;
+      info.format = target.format;
+      info.extent = {target_width, target_height, 1};
+      info.mipLevels = info.arrayLayers = 1;
+      info.samples = VK_SAMPLE_COUNT_1_BIT;
+      info.tiling = VK_IMAGE_TILING_OPTIMAL;
+      info.usage = VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT |
+                   VK_IMAGE_USAGE_TRANSFER_DST_BIT | VK_IMAGE_USAGE_TRANSFER_SRC_BIT;
+      info.sharingMode = VK_SHARING_MODE_EXCLUSIVE;
+      check(vkCreateImage(device, &info, nullptr, &images[i]), "target image");
+      VkMemoryRequirements requirements{};
+      vkGetImageMemoryRequirements(device, images[i], &requirements);
+      allocate(requirements, VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT,
+               &image_memory[i]);
+      check(vkBindImageMemory(device, images[i], image_memory[i], 0),
+            "bind target");
+      check(vkCreateSemaphore(device, &semaphore, nullptr,
+                              &target.render_finished[i]), "present semaphore");
+    }
+    target.images = images;
+    require(renderer.create_solid_resources(target, &error), error);
+    require(renderer.create_text_resources(target, &error), error);
+  }
+
+  void create_readback_resources() {
+    const auto device = renderer.context_.device();
+    VkBufferCreateInfo buffer{};
+    buffer.sType = VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO;
+    buffer.size = target_byte_count();
+    buffer.usage = VK_BUFFER_USAGE_TRANSFER_DST_BIT;
+    buffer.sharingMode = VK_SHARING_MODE_EXCLUSIVE;
+    check(vkCreateBuffer(device, &buffer, nullptr, &read_buffer), "readback buffer");
+    VkMemoryRequirements requirements{};
+    vkGetBufferMemoryRequirements(device, read_buffer, &requirements);
+    allocate(requirements, VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT |
+                               VK_MEMORY_PROPERTY_HOST_COHERENT_BIT,
+             &read_memory);
+    check(vkBindBufferMemory(device, read_buffer, read_memory, 0),
+          "bind readback");
+  }
+
+  void recreate_target(std::uint32_t target_width,
+                       std::uint32_t target_height,
+                       std::uint64_t generation) {
+    check(renderer.context_.wait_idle(), "wait before target recreation");
+    for (auto& output : renderer.outputs_) renderer.destroy_output_frame(*output);
+    renderer.outputs_.clear();
+    destroy_readback_resources();
+    destroy_target_images();
+    width = target_width;
+    height = target_height;
+    target_generation = generation;
+    create_target_frame(width, height, target_generation);
+    create_readback_resources();
+    next_image = 0;
+    presented_image = 0;
+  }
+
   bool initialize() {
     auto& context = renderer.context_;
     // Capability failures skip the real-GPU tests; failures after device setup fail.
@@ -118,22 +241,25 @@ struct RendererPixelTest {
                 properties.deviceName, context.has_present_fences() ? "yes" : "no");
     renderer.font_paths_ = {PLAINROOT_TEST_FONT_PATH};
     require(renderer.create_text_atlas(&error), error);
-    auto out = std::make_unique<VulkanRenderer::OutputFrame>();
-    auto& output = *out;
-    renderer.outputs_.push_back(std::move(out));
-    output.global_name = output.generation = output.surface_generation = 1;
-    output.extent = {side, side};
-    output.target_width = output.target_height = side;
+    const auto device = context.device();
+    auto output_owner = std::make_unique<VulkanRenderer::OutputFrame>();
+    auto& output = *output_owner;
+    renderer.outputs_.push_back(std::move(output_owner));
+    output.global_name = 1;
+    output.generation = output.surface_generation = target_generation;
+    output.extent = {width, height};
+    output.target_width = width;
+    output.target_height = height;
     output.format = VK_FORMAT_R8G8B8A8_UNORM;
     output.final_layout = VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL;
     output.transparent_target = true;
     output.initialized.assign(image_count, false);
     output.image_damage.resize(image_count);
     output.render_finished.resize(image_count);
-    const auto device = context.device();
     VkSemaphoreCreateInfo semaphore{};
     semaphore.sType = VK_STRUCTURE_TYPE_SEMAPHORE_CREATE_INFO;
-    check(vkCreateSemaphore(device, &semaphore, nullptr, &output.image_available), "acquire semaphore");
+    check(vkCreateSemaphore(device, &semaphore, nullptr,
+                            &output.image_available), "acquire semaphore");
     VkFenceCreateInfo fence{};
     fence.sType = VK_STRUCTURE_TYPE_FENCE_CREATE_INFO;
     check(vkCreateFence(device, &fence, nullptr, &output.in_flight), "draw fence");
@@ -143,14 +269,17 @@ struct RendererPixelTest {
     command.commandPool = context.command_pool();
     command.level = VK_COMMAND_BUFFER_LEVEL_PRIMARY;
     command.commandBufferCount = 1;
-    check(vkAllocateCommandBuffers(device, &command, &output.command_buffer), "draw command");
+    check(vkAllocateCommandBuffers(device, &command, &output.command_buffer),
+          "draw command");
     check(vkAllocateCommandBuffers(device, &command, &copy_command), "copy command");
+    images.assign(image_count, VK_NULL_HANDLE);
+    image_memory.assign(image_count, VK_NULL_HANDLE);
     for (std::size_t i = 0; i < image_count; ++i) {
       VkImageCreateInfo info{};
       info.sType = VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO;
       info.imageType = VK_IMAGE_TYPE_2D;
       info.format = output.format;
-      info.extent = {side, side, 1};
+      info.extent = {width, height, 1};
       info.mipLevels = info.arrayLayers = 1;
       info.samples = VK_SAMPLE_COUNT_1_BIT;
       info.tiling = VK_IMAGE_TILING_OPTIMAL;
@@ -169,7 +298,7 @@ struct RendererPixelTest {
     require(renderer.create_text_resources(output, &error), error);
     VkBufferCreateInfo buffer{};
     buffer.sType = VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO;
-    buffer.size = side * side * 4;
+    buffer.size = target_byte_count();
     buffer.usage = VK_BUFFER_USAGE_TRANSFER_DST_BIT;
     buffer.sharingMode = VK_SHARING_MODE_EXCLUSIVE;
     check(vkCreateBuffer(device, &buffer, nullptr, &read_buffer), "readback buffer");
@@ -193,7 +322,8 @@ struct RendererPixelTest {
     }
     plainroot_gfx_vulkan_frame_v2 frame{};
     frame.struct_size = sizeof(frame);
-    frame.target_id = frame.target_generation = 1;
+    frame.target_id = 1;
+    frame.target_generation = target_generation;
     frame.scale = 1;
     frame.commands = list;
     const bool submitted = renderer.submit_frame_v2(frame, &error);
@@ -230,7 +360,7 @@ struct RendererPixelTest {
         VK_PIPELINE_STAGE_TRANSFER_BIT, 0, 0, nullptr, 0, nullptr, 1, &image);
     VkBufferImageCopy copy{};
     copy.imageSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1};
-    copy.imageExtent = {side, side, 1};
+    copy.imageExtent = {width, height, 1};
     vkCmdCopyImageToBuffer(copy_command, image.image, image.oldLayout, read_buffer, 1, &copy);
     VkBufferMemoryBarrier host{};
     host.sType = VK_STRUCTURE_TYPE_BUFFER_MEMORY_BARRIER;
@@ -250,15 +380,16 @@ struct RendererPixelTest {
     check(vkQueueSubmit(test_queue, 1, &submit, copy_fence), "submit readback");
     check(vkWaitForFences(device, 1, &copy_fence, VK_TRUE, 5'000'000'000), "wait readback");
     void* mapping{};
-    check(vkMapMemory(device, read_memory, 0, side * side * 4, 0, &mapping), "map readback");
-    pixels.resize(side * side * 4);
+    check(vkMapMemory(device, read_memory, 0, target_byte_count(), 0, &mapping), "map readback");
+    pixels.resize(static_cast<std::size_t>(target_byte_count()));
     std::memcpy(pixels.data(), mapping, pixels.size());
     vkUnmapMemory(device, read_memory);
   }
 
   void expect(unsigned x, unsigned y, std::array<int, 4> expected, int tolerance = 3) {
+    require(x < width && y < height, "pixel sample outside render target");
     for (unsigned channel = 0; channel < 4; ++channel) {
-      const int actual = pixels[(y * side + x) * 4 + channel];
+      const int actual = pixels[(y * width + x) * 4 + channel];
       if (std::abs(actual - expected[channel]) > tolerance) {
         throw std::runtime_error("pixel (" + std::to_string(x) + "," + std::to_string(y) +
             ") channel " + std::to_string(channel) + ": expected " +
@@ -469,6 +600,21 @@ void layers(plainroot::graphics::RendererPixelTest& test) {
   image.uv[3] = 1.0F;
   test.render({grouped_text, image, pop});
   test.expect(48, 48, {128, 0, 0, 128});
+
+  test.recreate_target(160, 96, 2);
+  auto resized_group =
+      layer_scope(PLAINROOT_RENDER_COMMAND_PUSH_LAYER, 12, 8, .5F);
+  resized_group.base.has_clip = 1;
+  resized_group.base.clip_x = 24;
+  resized_group.base.clip_y = 20;
+  resized_group.base.clip_width = 40;
+  resized_group.base.clip_height = 32;
+  const auto resized_content = shape(PLAINROOT_RENDER_COMMAND_RECTANGLE,
+                                     0, 0, 128, 80, {1, 0, 0, 1});
+  test.render({resized_group, resized_content, pop});
+  test.expect(40, 32, {128, 0, 0, 128});
+  test.expect(70, 32, {0, 0, 0, 0});
+  test.expect(150, 80, {0, 0, 0, 0});
 }
 } // namespace
 
