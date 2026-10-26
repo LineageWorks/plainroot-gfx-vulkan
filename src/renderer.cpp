@@ -52,29 +52,76 @@ struct ProfileMetrics {
   std::chrono::steady_clock::time_point started =
       std::chrono::steady_clock::now();
   std::array<double, static_cast<std::size_t>(ProfileStage::count)> milliseconds{};
+  std::array<double, static_cast<std::size_t>(ProfileStage::count)> maximum_ms{};
   std::array<std::uint64_t, static_cast<std::size_t>(ProfileStage::count)> counts{};
+  std::uint64_t layer_count = 0;
+  std::uint64_t peak_layer_count = 0;
+  std::uint64_t layer_bytes = 0;
+  std::uint64_t peak_layer_bytes = 0;
+  std::uint64_t command_count = 0;
 };
 
-void record_profile(ProfileStage stage, double milliseconds) {
+ProfileMetrics& profile_metrics() {
   static ProfileMetrics metrics;
+  return metrics;
+}
+
+void record_profile(ProfileStage stage, double milliseconds) {
+  auto& metrics = profile_metrics();
   if (!metrics.enabled) return;
   const auto index = static_cast<std::size_t>(stage);
   metrics.milliseconds[index] += milliseconds;
+  metrics.maximum_ms[index] = std::max(metrics.maximum_ms[index], milliseconds);
   ++metrics.counts[index];
   const auto now = std::chrono::steady_clock::now();
   const double elapsed = std::chrono::duration<double>(now - metrics.started).count();
   if (elapsed < 1.0) return;
   std::fprintf(stderr,
-      "plainroot-gfx-vulkan-profile interval_s=%.2f prepare_ms=%.3f fence_wait_ms=%.3f command_recording_ms=%.3f queue_submit_ms=%.3f present_ms=%.3f\n",
+      "plainroot-gfx-vulkan-profile interval_s=%.2f "
+      "prepare_n=%llu prepare_avg_ms=%.3f prepare_max_ms=%.3f "
+      "fence_n=%llu fence_avg_ms=%.3f fence_max_ms=%.3f "
+      "record_n=%llu record_avg_ms=%.3f record_max_ms=%.3f "
+      "queue_n=%llu queue_avg_ms=%.3f queue_max_ms=%.3f "
+      "present_n=%llu present_avg_ms=%.3f present_max_ms=%.3f "
+      "commands=%llu layers=%llu layer_bytes=%llu peak_layers=%llu peak_layer_bytes=%llu\n",
       elapsed,
+      static_cast<unsigned long long>(metrics.counts[0]),
       metrics.counts[0] ? metrics.milliseconds[0] / metrics.counts[0] : 0.0,
+      metrics.maximum_ms[0],
+      static_cast<unsigned long long>(metrics.counts[1]),
       metrics.counts[1] ? metrics.milliseconds[1] / metrics.counts[1] : 0.0,
+      metrics.maximum_ms[1],
+      static_cast<unsigned long long>(metrics.counts[2]),
       metrics.counts[2] ? metrics.milliseconds[2] / metrics.counts[2] : 0.0,
+      metrics.maximum_ms[2],
+      static_cast<unsigned long long>(metrics.counts[3]),
       metrics.counts[3] ? metrics.milliseconds[3] / metrics.counts[3] : 0.0,
-      metrics.counts[4] ? metrics.milliseconds[4] / metrics.counts[4] : 0.0);
+      metrics.maximum_ms[3],
+      static_cast<unsigned long long>(metrics.counts[4]),
+      metrics.counts[4] ? metrics.milliseconds[4] / metrics.counts[4] : 0.0,
+      metrics.maximum_ms[4],
+      static_cast<unsigned long long>(metrics.command_count),
+      static_cast<unsigned long long>(metrics.layer_count),
+      static_cast<unsigned long long>(metrics.layer_bytes),
+      static_cast<unsigned long long>(metrics.peak_layer_count),
+      static_cast<unsigned long long>(metrics.peak_layer_bytes));
   metrics.started = now;
   metrics.milliseconds.fill(0.0);
+  metrics.maximum_ms.fill(0.0);
   metrics.counts.fill(0);
+  metrics.peak_layer_count = metrics.layer_count;
+  metrics.peak_layer_bytes = metrics.layer_bytes;
+}
+
+void record_profile_resources(std::uint64_t commands, std::uint64_t layers,
+                              std::uint64_t layer_bytes) {
+  auto& metrics = profile_metrics();
+  if (!metrics.enabled) return;
+  metrics.command_count = commands;
+  metrics.layer_count = layers;
+  metrics.layer_bytes = layer_bytes;
+  metrics.peak_layer_count = std::max(metrics.peak_layer_count, layers);
+  metrics.peak_layer_bytes = std::max(metrics.peak_layer_bytes, layer_bytes);
 }
 
 class ProfileTimer final {
@@ -3652,6 +3699,16 @@ bool VulkanRenderer::render_frame(
     if (error != nullptr) *error = "cannot render with an uninitialized renderer";
     return false;
   }
+  std::uint64_t command_count = 0;
+  std::uint64_t layer_count = 0;
+  std::uint64_t layer_bytes = 0;
+  for (const auto& output : outputs_) {
+    command_count += static_cast<std::uint64_t>(
+        output->submitted_commands.size());
+    layer_count += static_cast<std::uint64_t>(output->layer_surfaces.size());
+    layer_bytes += static_cast<std::uint64_t>(output->layer_memory_bytes);
+  }
+  record_profile_resources(command_count, layer_count, layer_bytes);
   if (needs_recreate_) {
     frame_result->flags = PLAINROOT_GFX_VULKAN_FRAME_RESULT_RECREATE_REQUIRED |
                           PLAINROOT_GFX_VULKAN_FRAME_RESULT_RETRY_REQUIRED;
