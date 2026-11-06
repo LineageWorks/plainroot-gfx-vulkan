@@ -4,15 +4,20 @@
 #include "renderer_resources.hpp"
 
 #include <plainroot/render/commands.hpp>
+#include <plainroot/render/text.h>
 
 #include <algorithm>
 #include <array>
 #include <chrono>
 #include <cmath>
 #include <cstdio>
+#include <cstdlib>
 #include <cstring>
+#include <fstream>
+#include <iterator>
 #include <stdexcept>
 #include <string_view>
+#include <vector>
 
 namespace {
 VkQueue test_queue{};
@@ -316,11 +321,15 @@ struct RendererPixelTest {
   void render(std::initializer_list<plainroot_render_command_v2> commands) {
     auto* list = plainroot_render_command_list_v2_create();
     require(list != nullptr, "command list allocation");
+    std::size_t command_index = 0;
     for (const auto& command : commands) {
       if (!plainroot_render_command_list_v2_emit(list, &command)) {
         plainroot_render_command_list_v2_destroy(list);
-        throw std::runtime_error("invalid pixel test command");
+        throw std::runtime_error(
+            "invalid pixel test command " + std::to_string(command_index) +
+            " (type " + std::to_string(command.base.type) + ")");
       }
+      ++command_index;
     }
     plainroot_gfx_vulkan_frame_v2 frame{};
     frame.struct_size = sizeof(frame);
@@ -701,6 +710,175 @@ void paths(plainroot::graphics::RendererPixelTest& test) {
   test.render({stroke_command});
   test.expect(21, 112, {0, 0, 255, 255});
 }
+
+void transforms(plainroot::graphics::RendererPixelTest& test) {
+  using plainroot::render::AffineTransform;
+  const auto common =
+      shape(PLAINROOT_RENDER_COMMAND_RECTANGLE, 0, 0, 1, 1, {0, 0, 0, 0});
+  const auto push = [&](AffineTransform transform) {
+    return plainroot::render::make_push_transform(common.base, transform);
+  };
+  const auto pop = plainroot::render::make_pop_transform(common.base);
+
+  const auto rotate_to_center = push({1, 0, 0, 1, 30, 26});
+  const auto rotate = push({0, 1, -1, 0, 0, 0});
+  const auto rotate_from_center = push({1, 0, 0, 1, -30, -26});
+  const auto rectangle = shape(PLAINROOT_RENDER_COMMAND_RECTANGLE,
+                               20, 20, 20, 12, {1, 0, 0, 1});
+  test.render({rotate_to_center, rotate, rotate_from_center, rectangle,
+               pop, pop, pop});
+  test.expect(30, 26, {255, 0, 0, 255});
+  test.expect(22, 22, {0, 0, 0, 0});
+
+  const auto scale = push({2, 0, 0, 2, 0, 0});
+  auto glyph = shape(PLAINROOT_RENDER_COMMAND_TEXT, 20, 25, 30, 16,
+                     {1, .5F, 0, .5F});
+  glyph.base.text = "I";
+  glyph.base.font_size = 8;
+  test.render({scale, glyph, pop});
+  test.expect(42, 44, {128, 64, 0, 128}, 30);
+  test.expect(21, 22, {0, 0, 0, 0});
+
+  const std::array<std::uint8_t, 16> image_pixels = {
+      255, 0, 0, 255, 255, 0, 0, 255,
+      255, 0, 0, 255, 255, 0, 0, 255};
+  plainroot_gfx_vulkan_image_data_v1 image_data{};
+  image_data.struct_size = sizeof(image_data);
+  image_data.width = 2;
+  image_data.height = 2;
+  image_data.rgba = image_pixels.data();
+  image_data.byte_count = image_pixels.size();
+  plainroot_render_image_id image_id = 0;
+  require(test.renderer.create_image(image_data, &image_id, &test.error),
+          test.error);
+  auto image = shape(PLAINROOT_RENDER_COMMAND_IMAGE, 10, 12, 8, 6,
+                     {1, 1, 1, 1});
+  image.image_id = image_id;
+  image.uv[2] = 1.0F;
+  image.uv[3] = 1.0F;
+  test.render({scale, image, pop});
+  test.expect(28, 30, {255, 0, 0, 255});
+  test.expect(14, 15, {0, 0, 0, 0});
+
+  const std::array<double, 8> polygon_points{
+      16, 16, 32, 16, 32, 32, 16, 32};
+  auto polygon = shape(PLAINROOT_RENDER_COMMAND_CONVEX_POLYGON, 0, 0,
+                       128, 128, {0, 1, 0, 1});
+  polygon.base.bar_count = 4;
+  polygon.base.spectrum = polygon_points.data();
+  polygon.base.spectrum_count = polygon_points.size();
+  test.render({scale, polygon, pop});
+  test.expect(40, 40, {0, 255, 0, 255});
+  test.expect(20, 20, {0, 0, 0, 0});
+
+  using plainroot::render::PathFillRule;
+  using plainroot::render::PathSegment;
+  using plainroot::render::PathVerb;
+  const std::array<PathSegment, 5> path_segments{{
+      {.verb = PathVerb::move_to, .coordinates = {12, 48}},
+      {.verb = PathVerb::line_to, .coordinates = {24, 48}},
+      {.verb = PathVerb::line_to, .coordinates = {24, 60}},
+      {.verb = PathVerb::line_to, .coordinates = {12, 60}},
+      {.verb = PathVerb::close},
+  }};
+  std::vector<double> path_payload;
+  plainroot_render_command_v2 path{};
+  require(plainroot::render::make_path_fill(
+              shape(PLAINROOT_RENDER_COMMAND_RECTANGLE, 0, 0, 128, 128,
+                    {0, 0, 1, 1}).base,
+              path_segments, PathFillRule::nonzero, &path, path_payload),
+          "build transformed path fill");
+  test.render({scale, path, pop});
+  test.expect(32, 104, {0, 0, 255, 255});
+  test.expect(16, 52, {0, 0, 0, 0});
+}
+
+void host_text_layout_transform(
+    plainroot::graphics::RendererPixelTest& test) {
+  std::array<std::string, 3> font_paths{
+      std::getenv("PLAINROOT_RENDER_TEST_FONT") == nullptr
+          ? ""
+          : std::getenv("PLAINROOT_RENDER_TEST_FONT"),
+      "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf",
+      "/usr/share/fonts/TTF/DejaVuSans.ttf"};
+  std::vector<char> font_bytes;
+  for (const auto& path : font_paths) {
+    if (path.empty()) continue;
+    std::ifstream input(path, std::ios::binary);
+    if (!input) continue;
+    font_bytes.assign(std::istreambuf_iterator<char>(input),
+                      std::istreambuf_iterator<char>());
+    if (!font_bytes.empty()) break;
+  }
+  require(!font_bytes.empty(), "a test OpenType font is required for text layouts");
+  plainroot_render_text_context_options_v1 context_options{};
+  context_options.struct_size = sizeof(context_options);
+  context_options.font_data = font_bytes.data();
+  context_options.font_data_size = font_bytes.size();
+  auto* text_context =
+      plainroot_render_text_context_create_v1(&context_options);
+  require(text_context != nullptr, "create host text context");
+  static constexpr char text_value[] = "I";
+  plainroot_render_text_layout_options_v1 layout_options{};
+  layout_options.struct_size = sizeof(layout_options);
+  layout_options.utf8 = text_value;
+  layout_options.utf8_length = sizeof(text_value) - 1;
+  layout_options.font_size = 8.0F;
+  layout_options.direction = PLAINROOT_RENDER_TEXT_LTR;
+  layout_options.language = "en";
+  auto* layout = plainroot_render_text_layout_create_v1(text_context,
+                                                        &layout_options);
+  plainroot_render_text_context_destroy(text_context);
+  require(layout != nullptr, "create host text layout");
+  plainroot_render_text_metrics_v1 metrics{};
+  metrics.struct_size = sizeof(metrics);
+  require(plainroot_render_text_layout_metrics_v1(layout, &metrics) != 0,
+          "query host text layout metrics");
+  require(plainroot_render_text_layout_glyph_count(layout) == 1,
+          "host text layout contains the expected glyph");
+  auto host_text = shape(PLAINROOT_RENDER_COMMAND_TEXT_LAYOUT, 20, 42, 0, 0,
+                         {1, 0, 0, 1});
+  host_text.layout = layout;
+  using plainroot::render::AffineTransform;
+  const auto common =
+      shape(PLAINROOT_RENDER_COMMAND_RECTANGLE, 0, 0, 1, 1, {0, 0, 0, 0});
+  const auto scale = plainroot::render::make_push_transform(
+      common.base, AffineTransform{2, 0, 0, 2, 0, 0});
+  const auto pop = plainroot::render::make_pop_transform(common.base);
+  test.render({scale, host_text, pop});
+  plainroot_render_text_layout_destroy(layout);
+
+  bool transformed_ink = false;
+  bool untransformed_ink = false;
+  const auto sample_box = [&](int left, int top, int right, int bottom) {
+    left = std::clamp(left, 0, static_cast<int>(test.width));
+    right = std::clamp(right, 0, static_cast<int>(test.width));
+    top = std::clamp(top, 0, static_cast<int>(test.height));
+    bottom = std::clamp(bottom, 0, static_cast<int>(test.height));
+    for (int y = top; y < bottom; ++y)
+      for (int x = left; x < right; ++x)
+        if (test.pixels[(static_cast<std::size_t>(y) * test.width + x) * 4 + 3]
+            > 16)
+          return true;
+    return false;
+  };
+  transformed_ink = sample_box(
+      static_cast<int>(std::floor(2.0F * (20.0F + metrics.ink_x))) - 2,
+      static_cast<int>(std::floor(2.0F * (42.0F + metrics.ink_y))) - 2,
+      static_cast<int>(std::ceil(2.0F * (20.0F + metrics.ink_x +
+                                         metrics.ink_width))) + 2,
+      static_cast<int>(std::ceil(2.0F * (42.0F + metrics.ink_y +
+                                         metrics.ink_height))) + 2);
+  untransformed_ink = sample_box(
+      static_cast<int>(20.0F + metrics.ink_x) - 2,
+      static_cast<int>(42.0F + metrics.ink_y) - 2,
+      static_cast<int>(20.0F + metrics.ink_x + metrics.ink_width) + 2,
+      static_cast<int>(42.0F + metrics.ink_y + metrics.ink_height) + 2);
+  require(transformed_ink,
+          "affine transform draws host text layout at transformed bounds");
+  require(!untransformed_ink,
+          "transformed host text is absent from its original bounds");
+}
 } // namespace
 
 int main(int argc, char** argv) {
@@ -715,6 +893,8 @@ int main(int argc, char** argv) {
     else if (scenario == "waves") waves(test);
     else if (scenario == "layers") layers(test);
     else if (scenario == "paths") paths(test);
+    else if (scenario == "transforms") transforms(test);
+    else if (scenario == "host-text") host_text_layout_transform(test);
     else throw std::runtime_error("unknown pixel test scenario");
     return 0;
   } catch (const std::exception& error) {

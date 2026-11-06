@@ -31,6 +31,15 @@ struct RendererSettings {
   float audio_gain = 1.0F;
 };
 
+struct FrameAffineTransform {
+  float a = 1.0F;
+  float b = 0.0F;
+  float c = 0.0F;
+  float d = 1.0F;
+  float tx = 0.0F;
+  float ty = 0.0F;
+};
+
 struct PreparedCommand {
   plainroot_render_command_v1 command{};
   std::vector<text::TextQuad> text_quads;
@@ -39,6 +48,7 @@ struct PreparedCommand {
   std::vector<double> owned_spectrum;
   plainroot_render_image_id image_id = 0;
   float uv[4]{0.0F, 0.0F, 1.0F, 1.0F};
+  FrameAffineTransform transform{};
   bool empty_clip = false;
 };
 

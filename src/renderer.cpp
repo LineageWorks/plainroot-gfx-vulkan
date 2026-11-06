@@ -25,6 +25,60 @@ namespace {
 // Keep waits on the toolkit's event thread short. A timeout is a normal
 // scheduling outcome; the next event-loop iteration will retry the frame.
 constexpr std::uint64_t kGpuWaitTimeoutNs = 2'000'000;
+
+FrameAffineTransform compose_transform(const FrameAffineTransform& parent,
+                                       const FrameAffineTransform& local) {
+  return {
+      parent.a * local.a + parent.c * local.b,
+      parent.b * local.a + parent.d * local.b,
+      parent.a * local.c + parent.c * local.d,
+      parent.b * local.c + parent.d * local.d,
+      parent.a * local.tx + parent.c * local.ty + parent.tx,
+      parent.b * local.tx + parent.d * local.ty + parent.ty,
+  };
+}
+
+bool valid_composed_transform(const FrameAffineTransform& transform) {
+  const auto within = [](float value, float maximum) {
+    return std::isfinite(value) && std::abs(value) <= maximum;
+  };
+  return within(transform.a,
+                PLAINROOT_RENDER_MAX_COMPOSED_TRANSFORM_COMPONENT_V2) &&
+         within(transform.b,
+                PLAINROOT_RENDER_MAX_COMPOSED_TRANSFORM_COMPONENT_V2) &&
+         within(transform.c,
+                PLAINROOT_RENDER_MAX_COMPOSED_TRANSFORM_COMPONENT_V2) &&
+         within(transform.d,
+                PLAINROOT_RENDER_MAX_COMPOSED_TRANSFORM_COMPONENT_V2) &&
+         within(transform.tx,
+                PLAINROOT_RENDER_MAX_COMPOSED_TRANSFORM_TRANSLATION_V2) &&
+         within(transform.ty,
+                PLAINROOT_RENDER_MAX_COMPOSED_TRANSFORM_TRANSLATION_V2);
+}
+
+bool has_linear_transform(const FrameAffineTransform& transform) {
+  return transform.a != 1.0F || transform.b != 0.0F ||
+         transform.c != 0.0F || transform.d != 1.0F;
+}
+
+std::array<float, 2> transform_point(const FrameAffineTransform& transform,
+                                    float x, float y) {
+  return {transform.a * x + transform.c * y + transform.tx,
+          transform.b * x + transform.d * y + transform.ty};
+}
+
+std::array<float, 6> transform_to_ndc(const FrameAffineTransform& transform,
+                                     std::uint32_t width,
+                                     std::uint32_t height) {
+  const float width_f = static_cast<float>(width);
+  const float height_f = static_cast<float>(height);
+  const float aspect_x = height_f / width_f;
+  const float aspect_y = width_f / height_f;
+  return {transform.a, transform.c * aspect_x,
+          transform.a + transform.c * aspect_x + 2.0F * transform.tx / width_f - 1.0F,
+          transform.b * aspect_y, transform.d,
+          transform.b * aspect_y + transform.d + 2.0F * transform.ty / height_f - 1.0F};
+}
 }
 
 VulkanRenderer::UploadJob::~UploadJob() {
@@ -755,6 +809,9 @@ bool VulkanRenderer::submit_frame_v2(const plainroot_gfx_vulkan_frame_v2& frame,
   };
   std::vector<PresentationLayer> presentation_layers;
   presentation_layers.reserve(16);
+  std::vector<FrameAffineTransform> transform_stack;
+  transform_stack.reserve(PLAINROOT_RENDER_MAX_SCOPE_DEPTH_V2);
+  FrameAffineTransform current_transform{};
   const auto intersect_clip = [](PresentationLayer* target,
                                  const PresentationLayer& clip) {
     target->empty_clip = target->empty_clip || clip.empty_clip;
@@ -806,6 +863,29 @@ bool VulkanRenderer::submit_frame_v2(const plainroot_gfx_vulkan_frame_v2& frame,
         command.clip_y *= frame.scale;
         command.clip_width *= frame.scale;
         command.clip_height *= frame.scale;
+      }
+      if (source.base.type == PLAINROOT_RENDER_COMMAND_PUSH_TRANSFORM) {
+        const FrameAffineTransform local{
+            source.uv[0], source.uv[1], source.uv[2], source.uv[3],
+            command.x, command.y};
+        const auto composed = compose_transform(current_transform, local);
+        if (!valid_composed_transform(composed)) {
+          if (error != nullptr)
+            *error = "composed transform exceeds the Vulkan renderer limits";
+          return false;
+        }
+        transform_stack.push_back(current_transform);
+        current_transform = composed;
+        continue;
+      }
+      if (source.base.type == PLAINROOT_RENDER_COMMAND_POP_TRANSFORM) {
+        if (transform_stack.empty()) {
+          if (error != nullptr) *error = "transform scope stack is unbalanced";
+          return false;
+        }
+        current_transform = transform_stack.back();
+        transform_stack.pop_back();
+        continue;
       }
       const auto parent = presentation_layers.empty()
           ? PresentationLayer{} : presentation_layers.back();
@@ -860,8 +940,20 @@ bool VulkanRenderer::submit_frame_v2(const plainroot_gfx_vulkan_frame_v2& frame,
       }
       const float translate_x = parent.x;
       const float translate_y = parent.y;
-      command.x += translate_x;
-      command.y += translate_y;
+      FrameAffineTransform effective_transform = current_transform;
+      effective_transform.tx += translate_x;
+      effective_transform.ty += translate_y;
+      if (!valid_composed_transform(effective_transform)) {
+        if (error != nullptr)
+          *error = "layer offset exceeds the composed transform limits";
+        return false;
+      }
+      if (!has_linear_transform(effective_transform)) {
+        command.x += effective_transform.tx;
+        command.y += effective_transform.ty;
+        effective_transform.tx = 0.0F;
+        effective_transform.ty = 0.0F;
+      }
       PresentationLayer command_clip{};
       if (command.has_clip != 0) {
         command_clip.has_clip = true;
@@ -891,9 +983,11 @@ bool VulkanRenderer::submit_frame_v2(const plainroot_gfx_vulkan_frame_v2& frame,
         scaled_polygon.assign(source.base.spectrum,
                               source.base.spectrum + source.base.spectrum_count);
         for (auto& coordinate : scaled_polygon) coordinate *= frame.scale;
-        for (std::size_t point = 0; point < source.base.bar_count; ++point) {
-          scaled_polygon[point * 2] += translate_x;
-          scaled_polygon[point * 2 + 1] += translate_y;
+        if (!has_linear_transform(effective_transform)) {
+          for (std::size_t point = 0; point < source.base.bar_count; ++point) {
+            scaled_polygon[point * 2] += translate_x;
+            scaled_polygon[point * 2 + 1] += translate_y;
+          }
         }
         scaled.base.spectrum = scaled_polygon.data();
       }
@@ -926,6 +1020,7 @@ bool VulkanRenderer::submit_frame_v2(const plainroot_gfx_vulkan_frame_v2& frame,
 
       PreparedCommand prepared;
       prepared.command = command;
+      prepared.transform = effective_transform;
       prepared.empty_clip = command_clip.empty_clip;
       if (source.base.type == PLAINROOT_RENDER_COMMAND_TEXT) {
         prepared.owned_text = source.base.text;
@@ -2154,6 +2249,58 @@ bool VulkanRenderer::create_solid_resources(OutputFrame& output,
     return false;
   }
 
+  std::vector<std::uint32_t> mesh_vertex_code;
+  if (!read_shader("solid_mesh.vert.spv", &mesh_vertex_code, error)) {
+    vkDestroyShaderModule(context_.device(), fragment_module, nullptr);
+    vkDestroyShaderModule(context_.device(), vertex_module, nullptr);
+    return false;
+  }
+  VkShaderModuleCreateInfo mesh_vertex_info{
+      VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO};
+  mesh_vertex_info.codeSize = mesh_vertex_code.size() * sizeof(std::uint32_t);
+  mesh_vertex_info.pCode = mesh_vertex_code.data();
+  VkShaderModule mesh_vertex_module = VK_NULL_HANDLE;
+  result = vkCreateShaderModule(context_.device(), &mesh_vertex_info, nullptr,
+                                &mesh_vertex_module);
+  if (result != VK_SUCCESS) {
+    vkDestroyShaderModule(context_.device(), fragment_module, nullptr);
+    vkDestroyShaderModule(context_.device(), vertex_module, nullptr);
+    fail(error, "vkCreateShaderModule(solid mesh)", result);
+    return false;
+  }
+  VkPipelineShaderStageCreateInfo mesh_stages[2] = {stages[0], stages[1]};
+  mesh_stages[0].module = mesh_vertex_module;
+  VkVertexInputBindingDescription mesh_binding{
+      0, sizeof(StrokeVertex), VK_VERTEX_INPUT_RATE_VERTEX};
+  VkVertexInputAttributeDescription mesh_attributes[2] = {
+      {0, 0, VK_FORMAT_R32G32_SFLOAT,
+       static_cast<std::uint32_t>(offsetof(StrokeVertex, position))},
+      {1, 0, VK_FORMAT_R32G32_SFLOAT,
+       static_cast<std::uint32_t>(offsetof(StrokeVertex, color))}};
+  VkPipelineVertexInputStateCreateInfo mesh_vertex_input{
+      VK_STRUCTURE_TYPE_PIPELINE_VERTEX_INPUT_STATE_CREATE_INFO};
+  mesh_vertex_input.vertexBindingDescriptionCount = 1;
+  mesh_vertex_input.pVertexBindingDescriptions = &mesh_binding;
+  mesh_vertex_input.vertexAttributeDescriptionCount = 2;
+  mesh_vertex_input.pVertexAttributeDescriptions = mesh_attributes;
+  VkPipelineInputAssemblyStateCreateInfo mesh_assembly{
+      VK_STRUCTURE_TYPE_PIPELINE_INPUT_ASSEMBLY_STATE_CREATE_INFO};
+  mesh_assembly.topology = VK_PRIMITIVE_TOPOLOGY_TRIANGLE_LIST;
+  VkGraphicsPipelineCreateInfo mesh_pipeline_info = pipeline_info;
+  mesh_pipeline_info.pStages = mesh_stages;
+  mesh_pipeline_info.pVertexInputState = &mesh_vertex_input;
+  mesh_pipeline_info.pInputAssemblyState = &mesh_assembly;
+  result = vkCreateGraphicsPipelines(context_.device(), VK_NULL_HANDLE, 1,
+                                      &mesh_pipeline_info, nullptr,
+                                      &output.solid_mesh_pipeline);
+  vkDestroyShaderModule(context_.device(), mesh_vertex_module, nullptr);
+  if (result != VK_SUCCESS) {
+    vkDestroyShaderModule(context_.device(), fragment_module, nullptr);
+    vkDestroyShaderModule(context_.device(), vertex_module, nullptr);
+    fail(error, "vkCreateGraphicsPipelines(solid mesh)", result);
+    return false;
+  }
+
   std::vector<std::uint32_t> stroke_vertex_code;
   std::vector<std::uint32_t> stroke_fragment_code;
   if (!read_shader("stroke.vert.spv", &stroke_vertex_code, error) ||
@@ -2523,7 +2670,7 @@ bool VulkanRenderer::create_text_resources(OutputFrame& output,
   vkUpdateDescriptorSets(context_.device(), 1, &write, 0, nullptr);
   VkPushConstantRange push_constants{};
   push_constants.stageFlags = VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT;
-  push_constants.size = sizeof(float) * 13;
+  push_constants.size = sizeof(float) * 22;
   VkPipelineLayoutCreateInfo layout_info{VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO};
   layout_info.setLayoutCount = 1;
   layout_info.pSetLayouts = &output.text_descriptor_set_layout;
@@ -2855,6 +3002,28 @@ bool VulkanRenderer::render_output(OutputFrame& output, std::string* error) {
         }
         vertices = 3U + (triangle_count - 1U) * 5U;
       }
+    } else if (has_linear_transform(prepared.transform)) {
+      if (prepared.command.type == PLAINROOT_RENDER_COMMAND_CONVEX_POLYGON) {
+        if (prepared.command.bar_count < 3 ||
+            prepared.command.bar_count - 2 > UINT32_MAX / 3U) {
+          if (error != nullptr) *error = "transformed polygon vertex count exceeds the draw limit";
+          return false;
+        }
+        vertices = static_cast<std::size_t>(prepared.command.bar_count - 2) * 3U;
+      } else if (prepared.command.type == PLAINROOT_RENDER_COMMAND_SPECTRUM_BARS) {
+        if (prepared.command.bar_count > UINT32_MAX / 6U) {
+          if (error != nullptr) *error = "transformed spectrum vertex count exceeds the draw limit";
+          return false;
+        }
+        vertices = static_cast<std::size_t>(prepared.command.bar_count) * 6U;
+      } else if (prepared.command.type == PLAINROOT_RENDER_COMMAND_RECTANGLE ||
+                 prepared.command.type == PLAINROOT_RENDER_COMMAND_ELLIPSE ||
+                 prepared.command.type == PLAINROOT_RENDER_COMMAND_ARC ||
+                 prepared.command.type == PLAINROOT_RENDER_COMMAND_WAVY_LINE ||
+                 prepared.command.type == PLAINROOT_RENDER_COMMAND_GRADIENT_RECTANGLE ||
+                 prepared.command.type == PLAINROOT_RENDER_COMMAND_GRADIENT_ELLIPSE) {
+        vertices = 6;
+      }
     } else {
       continue;
     }
@@ -3081,7 +3250,8 @@ bool VulkanRenderer::render_output(OutputFrame& output, std::string* error) {
       vkCmdSetScissor(output.command_buffer, 0, 1, &clipped);
       return clipped.extent.width == 0 || clipped.extent.height == 0;
     };
-    const auto draw_text_quads = [&](const std::vector<text::TextQuad>& quads) {
+    const auto draw_text_quads = [&](const std::vector<text::TextQuad>& quads,
+                                     const FrameAffineTransform& transform) {
       if (output.text_pipeline == VK_NULL_HANDLE || quads.empty()) return;
       vkCmdBindPipeline(output.command_buffer, VK_PIPELINE_BIND_POINT_GRAPHICS,
                         output.text_pipeline);
@@ -3102,13 +3272,19 @@ bool VulkanRenderer::render_output(OutputFrame& output, std::string* error) {
         const float uv_bottom =
             (static_cast<float>(quad.atlas_page) + quad.uv[3]) /
             atlas_page_count;
-        const float rectangle[13] = {
+        float rectangle[22]{};
+        const auto text_transform = transform_to_ndc(
+            transform, output.extent.width, output.extent.height);
+        const float glyph_constants[13] = {
             2.0F * quad.x / static_cast<float>(output.extent.width) - 1.0F,
             2.0F * quad.y / static_cast<float>(output.extent.height) - 1.0F,
             2.0F * quad.width / static_cast<float>(output.extent.width),
             2.0F * quad.height / static_cast<float>(output.extent.height),
             quad.uv[0], uv_top, quad.uv[2], uv_bottom,
             quad.color[0], quad.color[1], quad.color[2], quad.color[3], 0.0F};
+        std::copy(std::begin(glyph_constants), std::end(glyph_constants),
+                  rectangle);
+        std::copy(text_transform.begin(), text_transform.end(), rectangle + 16);
         vkCmdPushConstants(
             output.command_buffer, output.text_pipeline_layout,
             VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT, 0,
@@ -3128,7 +3304,8 @@ bool VulkanRenderer::render_output(OutputFrame& output, std::string* error) {
                         output.text_pipeline);
       vkCmdBindDescriptorSets(output.command_buffer, VK_PIPELINE_BIND_POINT_GRAPHICS,
           output.text_pipeline_layout, 0, 1, &image->second->descriptor, 0, nullptr);
-      const float rectangle[13] = {
+      float rectangle[22]{};
+      const float image_constants[13] = {
           2.0F * command.x / static_cast<float>(output.extent.width) - 1.0F,
           2.0F * command.y / static_cast<float>(output.extent.height) - 1.0F,
           2.0F * command.width / static_cast<float>(output.extent.width),
@@ -3136,22 +3313,71 @@ bool VulkanRenderer::render_output(OutputFrame& output, std::string* error) {
           prepared.uv[0], prepared.uv[1], prepared.uv[2], prepared.uv[3],
           command.color[0], command.color[1], command.color[2], command.color[3],
           1.0F};
+      std::copy(std::begin(image_constants), std::end(image_constants),
+                rectangle);
+      const auto image_transform = transform_to_ndc(
+          prepared.transform, output.extent.width, output.extent.height);
+      std::copy(image_transform.begin(), image_transform.end(), rectangle + 16);
       vkCmdPushConstants(output.command_buffer, output.text_pipeline_layout,
           VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT,
           0, sizeof(rectangle), rectangle);
       vkCmdDraw(output.command_buffer, 6, 1, 0, 0);
       vkCmdSetScissor(output.command_buffer, 0, 1, &scissor);
     };
+    std::size_t recorded_stroke_vertices = 0;
     const auto draw_rectangle = [&](const PreparedCommand& prepared) {
       const auto& command = prepared.command;
-      vkCmdBindPipeline(output.command_buffer, VK_PIPELINE_BIND_POINT_GRAPHICS,
-                        output.solid_pipeline);
       if (set_draw_scissor(command.has_clip, command.clip_x, command.clip_y,
                            command.clip_width, command.clip_height))
         return;
       const auto rectangle = detail::make_solid_shape_push_constants(
           command, prepared.owned_spectrum, prepared.uv,
           output.extent.width, output.extent.height);
+      if (has_linear_transform(prepared.transform)) {
+        if (output.stroke_vertex_mapping == nullptr ||
+            output.solid_mesh_pipeline == VK_NULL_HANDLE ||
+            recorded_stroke_vertices + 6 >
+                output.stroke_vertex_capacity / sizeof(StrokeVertex))
+          return;
+        const std::array<std::array<float, 4>, 6> corners{{
+            {command.x, command.y, 0.0F, 0.0F},
+            {command.x + command.width, command.y, 1.0F, 0.0F},
+            {command.x + command.width, command.y + command.height, 1.0F, 1.0F},
+            {command.x, command.y, 0.0F, 0.0F},
+            {command.x + command.width, command.y + command.height, 1.0F, 1.0F},
+            {command.x, command.y + command.height, 0.0F, 1.0F}}};
+        auto* destination =
+            static_cast<StrokeVertex*>(output.stroke_vertex_mapping) +
+            recorded_stroke_vertices;
+        for (std::size_t index = 0; index < corners.size(); ++index) {
+          const auto point = transform_point(prepared.transform,
+                                             corners[index][0],
+                                             corners[index][1]);
+          destination[index].position[0] =
+              2.0F * point[0] / static_cast<float>(output.extent.width) - 1.0F;
+          destination[index].position[1] =
+              2.0F * point[1] / static_cast<float>(output.extent.height) - 1.0F;
+          destination[index].color[0] = corners[index][2];
+          destination[index].color[1] = corners[index][3];
+          destination[index].color[2] = 0.0F;
+          destination[index].color[3] = 0.0F;
+        }
+        vkCmdBindPipeline(output.command_buffer, VK_PIPELINE_BIND_POINT_GRAPHICS,
+                          output.solid_mesh_pipeline);
+        const VkDeviceSize offset = 0;
+        vkCmdBindVertexBuffers(output.command_buffer, 0, 1,
+                               &output.stroke_vertex_buffer, &offset);
+        vkCmdPushConstants(output.command_buffer, output.solid_pipeline_layout,
+                           VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT,
+                           0, sizeof(rectangle), rectangle.data());
+        vkCmdDraw(output.command_buffer, 6, 1,
+                  static_cast<std::uint32_t>(recorded_stroke_vertices), 0);
+        recorded_stroke_vertices += 6;
+        vkCmdSetScissor(output.command_buffer, 0, 1, &scissor);
+        return;
+      }
+      vkCmdBindPipeline(output.command_buffer, VK_PIPELINE_BIND_POINT_GRAPHICS,
+                        output.solid_pipeline);
       vkCmdPushConstants(output.command_buffer, output.solid_pipeline_layout,
                          VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT,
                          0, sizeof(rectangle), rectangle.data());
@@ -3171,7 +3397,6 @@ bool VulkanRenderer::render_output(OutputFrame& output, std::string* error) {
     std::vector<PolylineDraw> polyline_draws;
     polyline_vertices.reserve(1024);
     polyline_draws.reserve(8);
-    std::size_t recorded_stroke_vertices = 0;
     const auto append_polyline = [&](const PreparedCommand& prepared) {
       const auto& command = prepared.command;
       const std::size_t point_count = command.bar_count;
@@ -3228,8 +3453,11 @@ bool VulkanRenderer::render_output(OutputFrame& output, std::string* error) {
           StrokeVertex vertex{};
           const float px = point[0] + offset_normal[0] * direction;
           const float py = point[1] + offset_normal[1] * direction;
-          vertex.position[0] = 2.0F * px / output.extent.width - 1.0F;
-          vertex.position[1] = 2.0F * py / output.extent.height - 1.0F;
+          const auto transformed = transform_point(prepared.transform, px, py);
+          vertex.position[0] = 2.0F * transformed[0] /
+                               static_cast<float>(output.extent.width) - 1.0F;
+          vertex.position[1] = 2.0F * transformed[1] /
+                               static_cast<float>(output.extent.height) - 1.0F;
           for (std::size_t component = 0; component < 4; ++component)
             vertex.color[component] = static_cast<float>(
                 prepared.owned_spectrum[color_offset + component]);
@@ -3277,6 +3505,53 @@ bool VulkanRenderer::render_output(OutputFrame& output, std::string* error) {
               prepared.owned_spectrum, 1.0F, output.extent.width,
               output.extent.height, &mesh))
         return;
+      if (has_linear_transform(prepared.transform)) {
+        const auto stroke_capacity =
+            output.stroke_vertex_capacity / sizeof(StrokeVertex);
+        if (output.stroke_vertex_mapping == nullptr ||
+            output.solid_mesh_pipeline == VK_NULL_HANDLE ||
+            recorded_stroke_vertices > stroke_capacity ||
+            mesh.size() > stroke_capacity - recorded_stroke_vertices)
+          return;
+        auto* destination =
+            static_cast<StrokeVertex*>(output.stroke_vertex_mapping) +
+            recorded_stroke_vertices;
+        for (std::size_t index = 0; index < mesh.size(); ++index) {
+          const float x = (mesh[index][0] + 1.0F) *
+                          static_cast<float>(output.extent.width) * 0.5F;
+          const float y = (mesh[index][1] + 1.0F) *
+                          static_cast<float>(output.extent.height) * 0.5F;
+          const auto point = transform_point(prepared.transform, x, y);
+          destination[index].position[0] =
+              2.0F * point[0] / static_cast<float>(output.extent.width) - 1.0F;
+          destination[index].position[1] =
+              2.0F * point[1] / static_cast<float>(output.extent.height) - 1.0F;
+          destination[index].color[0] = 0.0F;
+          destination[index].color[1] = 0.0F;
+          destination[index].color[2] = 0.0F;
+          destination[index].color[3] = 0.0F;
+        }
+        vkCmdBindPipeline(output.command_buffer, VK_PIPELINE_BIND_POINT_GRAPHICS,
+                          output.solid_mesh_pipeline);
+        if (set_draw_scissor(command.has_clip, command.clip_x, command.clip_y,
+                             command.clip_width, command.clip_height))
+          return;
+        const auto push = detail::make_solid_shape_push_constants(
+            command, prepared.owned_spectrum, prepared.uv,
+            output.extent.width, output.extent.height);
+        vkCmdPushConstants(output.command_buffer, output.solid_pipeline_layout,
+                           VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT,
+                           0, sizeof(push), push.data());
+        const VkDeviceSize offset = 0;
+        vkCmdBindVertexBuffers(output.command_buffer, 0, 1,
+                               &output.stroke_vertex_buffer, &offset);
+        vkCmdDraw(output.command_buffer,
+                  static_cast<std::uint32_t>(mesh.size()), 1,
+                  static_cast<std::uint32_t>(recorded_stroke_vertices), 0);
+        recorded_stroke_vertices += mesh.size();
+        vkCmdSetScissor(output.command_buffer, 0, 1, &scissor);
+        return;
+      }
       vkCmdBindPipeline(output.command_buffer, VK_PIPELINE_BIND_POINT_GRAPHICS,
                         output.solid_pipeline);
       if (set_draw_scissor(command.has_clip, command.clip_x, command.clip_y,
@@ -3312,9 +3587,11 @@ bool VulkanRenderer::render_output(OutputFrame& output, std::string* error) {
       std::size_t cursor = 0;
       const auto write_vertex = [&](const std::array<float, 2>& point) {
         auto& vertex = destination[cursor++];
-        vertex.position[0] = 2.0F * point[0] /
+        const auto transformed = transform_point(prepared.transform,
+                                                 point[0], point[1]);
+        vertex.position[0] = 2.0F * transformed[0] /
                              static_cast<float>(output.extent.width) - 1.0F;
-        vertex.position[1] = 2.0F * point[1] /
+        vertex.position[1] = 2.0F * transformed[1] /
                              static_cast<float>(output.extent.height) - 1.0F;
         std::copy(std::begin(command.color), std::end(command.color),
                   std::begin(vertex.color));
@@ -3344,14 +3621,15 @@ bool VulkanRenderer::render_output(OutputFrame& output, std::string* error) {
       vkCmdSetScissor(output.command_buffer, 0, 1, &scissor);
       recorded_stroke_vertices += stream_count;
     };
-    const auto draw_spectrum_bars = [&](const render::Command& command) {
+    const auto draw_spectrum_bars = [&](const PreparedCommand& prepared) {
       std::vector<render::Command> bars;
-      if (!detail::make_spectrum_bar_commands(command, output.content_scale,
+      if (!detail::make_spectrum_bar_commands(prepared.command, output.content_scale,
                                                &bars))
         return;
       for (const auto& bar : bars) {
         PreparedCommand prepared_bar;
         prepared_bar.command = bar;
+        prepared_bar.transform = prepared.transform;
         draw_rectangle(prepared_bar);
       }
     };
@@ -3418,10 +3696,12 @@ bool VulkanRenderer::render_output(OutputFrame& output, std::string* error) {
       vkCmdBindDescriptorSets(output.command_buffer,
           VK_PIPELINE_BIND_POINT_GRAPHICS, output.text_pipeline_layout, 0, 1,
           &layer.descriptor, 0, nullptr);
-      const float rectangle[13] = {
+      const float rectangle[22] = {
           -1.0F, -1.0F, 2.0F, 2.0F,
           0.0F, 0.0F, 1.0F, 1.0F,
-          1.0F, 1.0F, 1.0F, scope.command.color[3], 2.0F};
+          1.0F, 1.0F, 1.0F, scope.command.color[3], 2.0F,
+          0.0F, 0.0F, 0.0F,
+          1.0F, 0.0F, 0.0F, 0.0F, 1.0F, 0.0F};
       vkCmdPushConstants(output.command_buffer, output.text_pipeline_layout,
           VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT, 0,
           sizeof(rectangle), rectangle);
@@ -3489,9 +3769,9 @@ bool VulkanRenderer::render_output(OutputFrame& output, std::string* error) {
                    command.type == PLAINROOT_RENDER_COMMAND_GRADIENT_ELLIPSE) {
           if (draw_rectangles) draw_rectangle(prepared);
         } else if (command.type == PLAINROOT_RENDER_COMMAND_SPECTRUM_BARS) {
-          if (draw_rectangles) draw_spectrum_bars(command);
+          if (draw_rectangles) draw_spectrum_bars(prepared);
         } else if (command.type == PLAINROOT_RENDER_COMMAND_TEXT) {
-          draw_text_quads(prepared.text_quads);
+          draw_text_quads(prepared.text_quads, prepared.transform);
         }
       }
       flush_polylines();
@@ -3889,6 +4169,8 @@ void VulkanRenderer::destroy_output_frame(OutputFrame& output) {
     vkDestroyPipeline(context_.device(), output.pipeline, nullptr);
   if (output.solid_pipeline != VK_NULL_HANDLE)
     vkDestroyPipeline(context_.device(), output.solid_pipeline, nullptr);
+  if (output.solid_mesh_pipeline != VK_NULL_HANDLE)
+    vkDestroyPipeline(context_.device(), output.solid_mesh_pipeline, nullptr);
   if (output.text_pipeline != VK_NULL_HANDLE)
     vkDestroyPipeline(context_.device(), output.text_pipeline, nullptr);
   if (output.pipeline_layout != VK_NULL_HANDLE)

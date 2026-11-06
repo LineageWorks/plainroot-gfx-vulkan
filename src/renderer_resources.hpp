@@ -84,6 +84,7 @@ struct VulkanRenderer::OutputFrame {
   VkPipeline pipeline = VK_NULL_HANDLE;
   VkPipelineLayout solid_pipeline_layout = VK_NULL_HANDLE;
   VkPipeline solid_pipeline = VK_NULL_HANDLE;
+  VkPipeline solid_mesh_pipeline = VK_NULL_HANDLE;
   VkPipelineLayout stroke_pipeline_layout = VK_NULL_HANDLE;
   VkPipeline stroke_pipeline = VK_NULL_HANDLE;
   VkBuffer stroke_vertex_buffer = VK_NULL_HANDLE;

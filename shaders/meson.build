@@ -1,5 +1,5 @@
 shader_targets = []
-foreach shader : ['image.vert', 'image.frag', 'solid.vert', 'solid.frag',
+foreach shader : ['image.vert', 'image.frag', 'solid.vert', 'solid_mesh.vert', 'solid.frag',
                   'stroke.vert', 'stroke.frag', 'text.vert', 'text.frag']
   shader_targets += custom_target(
     shader.underscorify() + '-spirv',
