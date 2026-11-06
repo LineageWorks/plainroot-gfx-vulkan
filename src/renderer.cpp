@@ -1,5 +1,6 @@
 #include "renderer_resources.hpp"
 #include "polygon_mesh.hpp"
+#include "path_tessellator.hpp"
 #include "solid_shape.hpp"
 
 #include <plainroot/core/filesystem.hpp>
@@ -395,10 +396,12 @@ void mark_command_damage(const plainroot_render_command_v1& command,
   float top = command.y;
   float right = command.x + command.width;
   float bottom = command.y + command.height;
-  if (command.type == PLAINROOT_RENDER_COMMAND_POLYLINE) {
+  if (command.type == PLAINROOT_RENDER_COMMAND_POLYLINE ||
+      command.type == PLAINROOT_RENDER_COMMAND_PATH_STROKE) {
     // Points lie within the command bounds, but joins extend up to four
     // half-widths outside them. Include the stroke when erasing old geometry.
-    const float outset = command.corner_radius * 2.0F;
+    const float outset = command.corner_radius *
+        (command.type == PLAINROOT_RENDER_COMMAND_PATH_STROKE ? 5.0F : 2.0F);
     left -= outset;
     top -= outset;
     right += outset;
@@ -794,7 +797,8 @@ bool VulkanRenderer::submit_frame_v2(const plainroot_gfx_vulkan_frame_v2& frame,
       command.y *= frame.scale;
       command.width *= frame.scale;
       command.height *= frame.scale;
-      command.bar_gap *= frame.scale;
+      if (source.base.type != PLAINROOT_RENDER_COMMAND_PATH_STROKE)
+        command.bar_gap *= frame.scale;
       command.corner_radius *= frame.scale;
       command.font_size *= frame.scale;
       if (command.has_clip != 0) {
@@ -903,6 +907,18 @@ bool VulkanRenderer::submit_frame_v2(const plainroot_gfx_vulkan_frame_v2& frame,
         }
         scaled.base.spectrum = scaled_polyline.data();
       }
+      std::vector<double> scaled_path;
+      if (source.base.type == PLAINROOT_RENDER_COMMAND_PATH_FILL ||
+          source.base.type == PLAINROOT_RENDER_COMMAND_PATH_STROKE) {
+        scaled_path.assign(source.base.spectrum,
+                           source.base.spectrum + source.base.spectrum_count);
+        for (std::size_t segment = 0; segment < source.base.bar_count; ++segment) {
+          const auto offset = segment * 7;
+          for (std::size_t coordinate = 1; coordinate < 7; ++coordinate)
+            scaled_path[offset + coordinate] *= frame.scale;
+        }
+        scaled.base.spectrum = scaled_path.data();
+      }
       if (!plainroot_render_command_v2_validate(&scaled)) {
         if (error != nullptr) *error = "scaled frame command is outside supported coordinate limits";
         return false;
@@ -936,6 +952,19 @@ bool VulkanRenderer::submit_frame_v2(const plainroot_gfx_vulkan_frame_v2& frame,
         prepared.owned_spectrum = scaled_polygon;
       } else if (source.base.type == PLAINROOT_RENDER_COMMAND_POLYLINE) {
         prepared.owned_spectrum = std::move(scaled_polyline);
+      } else if (source.base.type == PLAINROOT_RENDER_COMMAND_PATH_FILL ||
+                 source.base.type == PLAINROOT_RENDER_COMMAND_PATH_STROKE) {
+        prepared.owned_spectrum = scaled_path;
+        std::copy(std::begin(scaled.uv), std::end(scaled.uv),
+                  std::begin(prepared.uv));
+        std::string path_error;
+        if (!detail::tessellate_path(scaled, &prepared.path_triangles,
+                                     &path_error)) {
+          if (error != nullptr)
+            *error = path_error.empty() ? "unable to tessellate render path"
+                                        : std::move(path_error);
+          return false;
+        }
       } else if (source.base.type == PLAINROOT_RENDER_COMMAND_IMAGE) {
         if (runtime_images_.find(source.image_id) == runtime_images_.end()) {
           if (error != nullptr) *error = "frame references an unknown runtime image";
@@ -966,7 +995,9 @@ bool VulkanRenderer::submit_frame_v2(const plainroot_gfx_vulkan_frame_v2& frame,
           source.base.type == PLAINROOT_RENDER_COMMAND_CONVEX_POLYGON ||
           source.base.type == PLAINROOT_RENDER_COMMAND_ARC ||
           source.base.type == PLAINROOT_RENDER_COMMAND_WAVY_LINE ||
-          source.base.type == PLAINROOT_RENDER_COMMAND_POLYLINE)
+          source.base.type == PLAINROOT_RENDER_COMMAND_POLYLINE ||
+          source.base.type == PLAINROOT_RENDER_COMMAND_PATH_FILL ||
+          source.base.type == PLAINROOT_RENDER_COMMAND_PATH_STROKE)
         replacement.push_back(std::move(prepared));
     }
   } catch (...) {
@@ -2811,10 +2842,22 @@ bool VulkanRenderer::render_output(OutputFrame& output, std::string* error) {
                layer_depth != 0) {
       --layer_depth;
     }
-    if (prepared.command.type != PLAINROOT_RENDER_COMMAND_POLYLINE ||
-        !command_targets_output(prepared.command, output))
+    std::size_t vertices = 0;
+    if (prepared.command.type == PLAINROOT_RENDER_COMMAND_POLYLINE) {
+      vertices = static_cast<std::size_t>(prepared.command.bar_count) * 2;
+    } else if (prepared.command.type == PLAINROOT_RENDER_COMMAND_PATH_FILL ||
+               prepared.command.type == PLAINROOT_RENDER_COMMAND_PATH_STROKE) {
+      const std::size_t triangle_count = prepared.path_triangles.size() / 3;
+      if (triangle_count != 0) {
+        if (triangle_count > (UINT32_MAX - 3U) / 5U) {
+          if (error != nullptr) *error = "path vertex count exceeds the draw limit";
+          return false;
+        }
+        vertices = 3U + (triangle_count - 1U) * 5U;
+      }
+    } else {
       continue;
-    const std::size_t vertices = static_cast<std::size_t>(prepared.command.bar_count) * 2;
+    }
     if (vertices > UINT32_MAX - stroke_vertices) {
       if (error != nullptr) *error = "stroke vertex count exceeds the draw limit";
       return false;
@@ -3255,6 +3298,52 @@ bool VulkanRenderer::render_output(OutputFrame& output, std::string* error) {
       }
       vkCmdSetScissor(output.command_buffer, 0, 1, &scissor);
     };
+    const auto draw_path = [&](const PreparedCommand& prepared) {
+      const auto& command = prepared.command;
+      const std::size_t triangle_count = prepared.path_triangles.size() / 3;
+      if (triangle_count == 0 || output.stroke_vertex_mapping == nullptr ||
+          output.stroke_pipeline == VK_NULL_HANDLE ||
+          set_draw_scissor(command.has_clip, command.clip_x, command.clip_y,
+                           command.clip_width, command.clip_height))
+        return;
+      const std::size_t stream_count = 3U + (triangle_count - 1U) * 5U;
+      auto* destination = static_cast<StrokeVertex*>(output.stroke_vertex_mapping) +
+                          recorded_stroke_vertices;
+      std::size_t cursor = 0;
+      const auto write_vertex = [&](const std::array<float, 2>& point) {
+        auto& vertex = destination[cursor++];
+        vertex.position[0] = 2.0F * point[0] /
+                             static_cast<float>(output.extent.width) - 1.0F;
+        vertex.position[1] = 2.0F * point[1] /
+                             static_cast<float>(output.extent.height) - 1.0F;
+        std::copy(std::begin(command.color), std::end(command.color),
+                  std::begin(vertex.color));
+      };
+      write_vertex(prepared.path_triangles[0]);
+      write_vertex(prepared.path_triangles[1]);
+      write_vertex(prepared.path_triangles[2]);
+      for (std::size_t triangle = 1; triangle < triangle_count; ++triangle) {
+        const auto offset = triangle * 3;
+        const auto& a = prepared.path_triangles[offset];
+        const auto& b = prepared.path_triangles[offset + 1];
+        const auto& c = prepared.path_triangles[offset + 2];
+        write_vertex(prepared.path_triangles[offset - 1]);
+        write_vertex(a);
+        write_vertex(a);
+        write_vertex(b);
+        write_vertex(c);
+      }
+      if (cursor != stream_count) return;
+      vkCmdBindPipeline(output.command_buffer, VK_PIPELINE_BIND_POINT_GRAPHICS,
+                        output.stroke_pipeline);
+      const VkDeviceSize offset = 0;
+      vkCmdBindVertexBuffers(output.command_buffer, 0, 1,
+                             &output.stroke_vertex_buffer, &offset);
+      vkCmdDraw(output.command_buffer, static_cast<std::uint32_t>(stream_count),
+                1, static_cast<std::uint32_t>(recorded_stroke_vertices), 0);
+      vkCmdSetScissor(output.command_buffer, 0, 1, &scissor);
+      recorded_stroke_vertices += stream_count;
+    };
     const auto draw_spectrum_bars = [&](const render::Command& command) {
       std::vector<render::Command> bars;
       if (!detail::make_spectrum_bar_commands(command, output.content_scale,
@@ -3387,6 +3476,9 @@ bool VulkanRenderer::render_output(OutputFrame& output, std::string* error) {
           draw_image(prepared);
         } else if (command.type == PLAINROOT_RENDER_COMMAND_CONVEX_POLYGON) {
           if (draw_rectangles) draw_polygon(prepared);
+        } else if (command.type == PLAINROOT_RENDER_COMMAND_PATH_FILL ||
+                   command.type == PLAINROOT_RENDER_COMMAND_PATH_STROKE) {
+          if (draw_rectangles) draw_path(prepared);
         } else if (command.type == PLAINROOT_RENDER_COMMAND_POLYLINE) {
           if (draw_rectangles) append_polyline(prepared);
         } else if (command.type == PLAINROOT_RENDER_COMMAND_RECTANGLE ||

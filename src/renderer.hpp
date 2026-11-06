@@ -34,6 +34,7 @@ struct RendererSettings {
 struct PreparedCommand {
   plainroot_render_command_v1 command{};
   std::vector<text::TextQuad> text_quads;
+  std::vector<std::array<float, 2>> path_triangles;
   std::string owned_text;
   std::vector<double> owned_spectrum;
   plainroot_render_image_id image_id = 0;

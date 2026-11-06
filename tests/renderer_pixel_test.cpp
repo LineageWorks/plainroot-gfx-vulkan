@@ -3,6 +3,8 @@
 // separate Wayland integration test exercises actual WSI and surface lifetime.
 #include "renderer_resources.hpp"
 
+#include <plainroot/render/commands.hpp>
+
 #include <algorithm>
 #include <array>
 #include <chrono>
@@ -630,6 +632,75 @@ void layers(plainroot::graphics::RendererPixelTest& test) {
   test.expect(70, 32, {0, 0, 0, 0});
   test.expect(150, 80, {0, 0, 0, 0});
 }
+
+void paths(plainroot::graphics::RendererPixelTest& test) {
+  using plainroot::render::PathFillRule;
+  using plainroot::render::PathSegment;
+  using plainroot::render::PathVerb;
+
+  const std::array<PathSegment, 7> concave{{
+      {.verb = PathVerb::move_to, .coordinates = {8, 8}},
+      {.verb = PathVerb::line_to, .coordinates = {72, 8}},
+      {.verb = PathVerb::line_to, .coordinates = {72, 24}},
+      {.verb = PathVerb::line_to, .coordinates = {24, 24}},
+      {.verb = PathVerb::line_to, .coordinates = {24, 72}},
+      {.verb = PathVerb::line_to, .coordinates = {8, 72}},
+      {.verb = PathVerb::close},
+  }};
+  std::vector<double> packed;
+  plainroot_render_command_v2 fill_command{};
+  require(plainroot::render::make_path_fill(
+              shape(PLAINROOT_RENDER_COMMAND_RECTANGLE, 0, 0, 128, 128,
+                    {1, 0, 0, 1}).base,
+              concave, PathFillRule::nonzero, &fill_command, packed),
+          "build concave path fill");
+  test.render({fill_command});
+  test.expect(16, 16, {255, 0, 0, 255});
+  test.expect(56, 16, {255, 0, 0, 255});
+  test.expect(16, 56, {255, 0, 0, 255});
+  test.expect(48, 48, {0, 0, 0, 0});
+  test.expect(88, 88, {0, 0, 0, 0});
+
+  const std::array<PathSegment, 10> hole{{
+      {.verb = PathVerb::move_to, .coordinates = {12, 12}},
+      {.verb = PathVerb::line_to, .coordinates = {100, 12}},
+      {.verb = PathVerb::line_to, .coordinates = {100, 100}},
+      {.verb = PathVerb::line_to, .coordinates = {12, 100}},
+      {.verb = PathVerb::close},
+      {.verb = PathVerb::move_to, .coordinates = {36, 36}},
+      {.verb = PathVerb::line_to, .coordinates = {76, 36}},
+      {.verb = PathVerb::line_to, .coordinates = {76, 76}},
+      {.verb = PathVerb::line_to, .coordinates = {36, 76}},
+      {.verb = PathVerb::close},
+  }};
+  require(plainroot::render::make_path_fill(
+              shape(PLAINROOT_RENDER_COMMAND_RECTANGLE, 0, 0, 128, 128,
+                    {0, 1, 0, 1}).base,
+              hole, PathFillRule::even_odd, &fill_command, packed),
+          "build even-odd path fill");
+  test.render({fill_command});
+  test.expect(20, 20, {0, 255, 0, 255});
+  test.expect(56, 56, {0, 0, 0, 0});
+
+  const std::array<PathSegment, 2> line{{
+      {.verb = PathVerb::move_to, .coordinates = {24, 112}},
+      {.verb = PathVerb::line_to, .coordinates = {88, 112}},
+  }};
+  plainroot_render_command_v2 stroke_command{};
+  require(plainroot::render::make_path_stroke(
+              shape(PLAINROOT_RENDER_COMMAND_RECTANGLE, 0, 0, 128, 128,
+                    {0, 0, 1, 1}).base,
+              line, 8, plainroot::render::PathJoin::round,
+              plainroot::render::PathCap::butt, 4, &stroke_command, packed),
+          "build path stroke");
+  test.render({stroke_command});
+  test.expect(21, 112, {0, 0, 0, 0});
+  test.expect(28, 112, {0, 0, 255, 255});
+  stroke_command.base.bar_gap =
+      static_cast<float>(PLAINROOT_RENDER_PATH_CAP_ROUND);
+  test.render({stroke_command});
+  test.expect(21, 112, {0, 0, 255, 255});
+}
 } // namespace
 
 int main(int argc, char** argv) {
@@ -643,6 +714,7 @@ int main(int argc, char** argv) {
     else if (scenario == "arcs") arcs(test);
     else if (scenario == "waves") waves(test);
     else if (scenario == "layers") layers(test);
+    else if (scenario == "paths") paths(test);
     else throw std::runtime_error("unknown pixel test scenario");
     return 0;
   } catch (const std::exception& error) {

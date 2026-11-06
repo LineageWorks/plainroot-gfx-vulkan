@@ -1,7 +1,7 @@
 project(
   'plainroot-gfx-vulkan',
   'cpp',
-  version: '0.4.0',
+  version: '0.5.0',
   license: 'LGPL-3.0-or-later',
   license_files: ['LICENSE', 'COPYING'],
   meson_version: '>= 1.3.0',
@@ -13,7 +13,7 @@ project(
 )
 
 vulkan_dep = dependency('vulkan', version: '>= 1.2')
-render_dep = dependency('plainroot-render', version: '>= 0.6.0')
+render_dep = dependency('plainroot-render', version: '>= 0.8.0')
 core_dep = dependency('plainroot-core', version: '>= 0.3.0')
 freetype_dep = dependency('freetype2', version: '>= 2.10')
 harfbuzz_dep = dependency('harfbuzz', version: '>= 2.6')
@@ -31,6 +31,7 @@ gfx_library = library(
   'plainroot-gfx-vulkan',
   [
     'src/renderer.cpp',
+    'src/path_tessellator.cpp',
     'src/text_atlas_gpu.cpp',
     'src/vulkan_context.cpp',
     'src/text_atlas.cpp',
@@ -60,7 +61,7 @@ pkg.generate(
   description: 'Vulkan rendering backend for PlainrootDE',
   version: meson.project_version(),
   subdirs: '.',
-  requires: ['plainroot-render >= 0.6.0', 'plainroot-core >= 0.3.0', 'vulkan'],
+  requires: ['plainroot-render >= 0.8.0', 'plainroot-core >= 0.3.0', 'vulkan'],
 )
 
 text_tests = executable(
@@ -70,6 +71,13 @@ text_tests = executable(
   dependencies: [freetype_dep, harfbuzz_dep, render_dep, core_dep],
 )
 test('Vulkan text atlas allocation', text_tests)
+path_tessellation_tests = executable(
+  'plainroot-gfx-vulkan-path-tessellation-tests',
+  ['tests/path_tessellator_test.cpp', 'src/path_tessellator.cpp'],
+  include_directories: include_directories('src', 'include'),
+  dependencies: render_dep,
+)
+test('Vulkan path tessellation geometry', path_tessellation_tests)
 context_tests = executable(
   'plainroot-gfx-vulkan-context-tests',
   ['tests/vulkan_context_test.cpp', 'src/vulkan_context.cpp'],
@@ -81,7 +89,8 @@ test('Vulkan optional extension dependencies', context_tests)
 renderer_regression_tests = executable(
   'plainroot-gfx-vulkan-renderer-regression-tests',
   ['tests/renderer_regression_test.cpp', 'src/renderer.cpp',
-   'src/text_atlas_gpu.cpp', 'src/vulkan_context.cpp', 'src/text_atlas.cpp'],
+   'src/path_tessellator.cpp', 'src/text_atlas_gpu.cpp',
+   'src/vulkan_context.cpp', 'src/text_atlas.cpp'],
   include_directories: include_directories('src', 'include'),
   cpp_args: ['-DPLAINROOT_GFX_VULKAN_SHADER_DIR="unused-test-shaders"'],
   dependencies: [vulkan_dep, render_dep, core_dep, freetype_dep,
@@ -99,7 +108,8 @@ endforeach
 renderer_pixel_tests = executable(
   'plainroot-gfx-vulkan-renderer-pixel-tests',
   ['tests/renderer_pixel_test.cpp', 'src/renderer.cpp',
-   'src/text_atlas_gpu.cpp', 'src/vulkan_context.cpp', 'src/text_atlas.cpp',
+   'src/path_tessellator.cpp', 'src/text_atlas_gpu.cpp',
+   'src/vulkan_context.cpp', 'src/text_atlas.cpp',
    shader_targets],
   include_directories: include_directories('src', 'include'),
   cpp_args: [
@@ -109,7 +119,7 @@ renderer_pixel_tests = executable(
   dependencies: [vulkan_dep, render_dep, core_dep, freetype_dep,
                  harfbuzz_dep, dl_dep],
 )
-foreach scenario : ['strokes', 'blending', 'glyphs', 'arcs', 'waves', 'layers']
+foreach scenario : ['strokes', 'blending', 'glyphs', 'arcs', 'waves', 'layers', 'paths']
   test('Vulkan pixels - ' + scenario, renderer_pixel_tests, args: [scenario],
        suite: 'pixels', timeout: 30,
        env: ['PLAINROOT_GFX_VULKAN_SHADER_DIR=' +
