@@ -3,6 +3,10 @@
 // separate Wayland integration test exercises actual WSI and surface lifetime.
 #include "renderer_resources.hpp"
 
+#ifdef PLAINROOT_GRAPH_PIXEL_TESTS
+#include <plainroot/graph/graph.hpp>
+#include <plainroot/render/canvas.hpp>
+#endif
 #include <plainroot/render/commands.hpp>
 #include <plainroot/render/text.h>
 
@@ -15,6 +19,7 @@
 #include <cstring>
 #include <fstream>
 #include <iterator>
+#include <numbers>
 #include <stdexcept>
 #include <string_view>
 #include <vector>
@@ -319,18 +324,23 @@ struct RendererPixelTest {
   }
 
   void render(std::initializer_list<plainroot_render_command_v2> commands) {
-    auto* list = plainroot_render_command_list_v2_create();
-    require(list != nullptr, "command list allocation");
+    plainroot::render::CommandListV2 list;
+    require(list.valid(), "command list allocation");
     std::size_t command_index = 0;
     for (const auto& command : commands) {
-      if (!plainroot_render_command_list_v2_emit(list, &command)) {
-        plainroot_render_command_list_v2_destroy(list);
+      if (!list.emit(command)) {
         throw std::runtime_error(
             "invalid pixel test command " + std::to_string(command_index) +
             " (type " + std::to_string(command.base.type) + ")");
       }
       ++command_index;
     }
+    render_commands(list.native_handle());
+  }
+
+  void render_commands(const plainroot_render_command_list_v2* list) {
+    require(list != nullptr && plainroot_render_command_list_v2_validate(list),
+            "valid command list");
     plainroot_gfx_vulkan_frame_v2 frame{};
     frame.struct_size = sizeof(frame);
     frame.target_id = 1;
@@ -338,7 +348,6 @@ struct RendererPixelTest {
     frame.scale = 1;
     frame.commands = list;
     const bool submitted = renderer.submit_frame_v2(frame, &error);
-    plainroot_render_command_list_v2_destroy(list);
     require(submitted, error);
     bool presented = false;
     const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(5);
@@ -879,6 +888,216 @@ void host_text_layout_transform(
   require(!untransformed_ink,
           "transformed host text is absent from its original bounds");
 }
+
+#ifdef PLAINROOT_GRAPH_PIXEL_TESTS
+void graph_scene(plainroot::graphics::RendererPixelTest& test) {
+  using namespace plainroot::graph;
+  using namespace plainroot::render;
+
+  const CartesianTransform transform{
+      Scale{ScaleType::linear, -1.0, 1.0, 12.0, 68.0},
+      Scale{ScaleType::linear, -1.0, 1.0, 68.0, 12.0},
+  };
+  require(transform.validate() == PLAINROOT_GRAPH_RESULT_OK,
+          "validate Graph pixel-test transform");
+
+  const std::array<Sample, 3> samples{{
+      {-2.0, 0.6, 101, 1},
+      {0.0, 0.6, 102, 1},
+      {2.0, 0.6, 103, 1},
+  }};
+  const Layer line_layer{sizeof(plainroot_graph_layer_v1),
+                         PLAINROOT_GRAPH_LAYER_LINE,
+                         1,
+                         samples.data(),
+                         static_cast<std::uint32_t>(samples.size()),
+                         0.0,
+                         0.0,
+                         0.0};
+  std::array<Geometry, 8> line_geometry{};
+  std::uint32_t line_count = 0;
+  require(layout_cartesian(transform, std::span<const Layer>(&line_layer, 1),
+                           line_geometry, &line_count) ==
+              PLAINROOT_GRAPH_RESULT_OK &&
+              line_count == 2,
+          "generate Graph line geometry");
+
+  std::array<double, PLAINROOT_GRAPH_MAX_TICKS_V1> x_ticks{};
+  std::array<double, PLAINROOT_GRAPH_MAX_TICKS_V1> y_ticks{};
+  std::uint32_t x_tick_count = 0;
+  std::uint32_t y_tick_count = 0;
+  require(transform.x.ticks(3, x_ticks, &x_tick_count) ==
+                  PLAINROOT_GRAPH_RESULT_OK &&
+              transform.y.ticks(3, y_ticks, &y_tick_count) ==
+                  PLAINROOT_GRAPH_RESULT_OK,
+          "generate Graph axis ticks");
+  std::array<Geometry, 2 * PLAINROOT_GRAPH_MAX_TICKS_V1> grid_geometry{};
+  std::uint32_t grid_count = 0;
+  require(cartesian_grid(transform,
+                         std::span<const double>(x_ticks.data(), x_tick_count),
+                         std::span<const double>(y_ticks.data(), y_tick_count),
+                         true, true, grid_geometry, &grid_count) ==
+              PLAINROOT_GRAPH_RESULT_OK,
+          "generate Graph grid geometry");
+  std::array<Geometry, 2> axis_geometry{};
+  std::uint32_t axis_count = 0;
+  require(cartesian_axes(transform, axis_geometry, &axis_count) ==
+                  PLAINROOT_GRAPH_RESULT_OK &&
+              axis_count == 2,
+          "generate Graph axes");
+
+  const std::array<PolarSlice, 2> slices{{{201, 1.0}, {202, 1.0}}};
+  std::array<Geometry, 2> sectors{};
+  std::uint32_t sector_count = 0;
+  require(layout_polar(2, slices, 101.0, 96.0, 8.0, 24.0,
+                       -std::numbers::pi / 2.0, sectors,
+                       &sector_count) == PLAINROOT_GRAPH_RESULT_OK &&
+              sector_count == 2,
+          "generate Graph polar sectors");
+
+  std::array<std::string, 3> font_paths{
+      std::getenv("PLAINROOT_RENDER_TEST_FONT") == nullptr
+          ? ""
+          : std::getenv("PLAINROOT_RENDER_TEST_FONT"),
+      "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf",
+      "/usr/share/fonts/TTF/DejaVuSans.ttf"};
+  std::vector<char> font_bytes;
+  for (const auto& path : font_paths) {
+    if (path.empty()) continue;
+    std::ifstream input(path, std::ios::binary);
+    if (!input) continue;
+    font_bytes.assign(std::istreambuf_iterator<char>(input),
+                      std::istreambuf_iterator<char>());
+    if (!font_bytes.empty()) break;
+  }
+  require(!font_bytes.empty(), "a test OpenType font is required for Graph labels");
+  plainroot_render_text_context_options_v1 text_context_options{};
+  text_context_options.struct_size = sizeof(text_context_options);
+  text_context_options.font_data = font_bytes.data();
+  text_context_options.font_data_size = font_bytes.size();
+  auto* text_context =
+      plainroot_render_text_context_create_v1(&text_context_options);
+  require(text_context != nullptr, "create Graph label text context");
+  char label_text[32]{};
+  const int label_size = std::snprintf(
+      label_text, sizeof(label_text), "%.2g", x_ticks[x_tick_count - 1]);
+  require(label_size > 0 &&
+              static_cast<std::size_t>(label_size) < sizeof(label_text),
+          "format Graph x-axis tick label");
+  plainroot_render_text_layout_options_v1 label_options{};
+  label_options.struct_size = sizeof(label_options);
+  label_options.utf8 = label_text;
+  label_options.utf8_length = static_cast<std::uint32_t>(label_size);
+  label_options.font_size = 12.0F;
+  label_options.direction = PLAINROOT_RENDER_TEXT_LTR;
+  label_options.language = "en";
+  auto* label =
+      plainroot_render_text_layout_create_v1(text_context, &label_options);
+  plainroot_render_text_context_destroy(text_context);
+  require(label != nullptr, "shape Graph tick label");
+  plainroot_render_text_metrics_v1 label_metrics{};
+  label_metrics.struct_size = sizeof(label_metrics);
+  require(plainroot_render_text_layout_metrics_v1(label, &label_metrics) != 0,
+          "measure Graph tick label");
+
+  CommandListV2 commands;
+  require(commands.valid(), "allocate Graph render command list");
+  Canvas2D canvas(commands, {0.0, 0.0, static_cast<double>(test.width),
+                             static_cast<double>(test.height)});
+  require(canvas.ok(), "create Graph Canvas2D recorder");
+  const Rect plot{8.0, 8.0, 70.0, 70.0};
+  auto plot_clip = canvas.push_clip(plot);
+  require(static_cast<bool>(plot_clip), "clip Graph scene to plot bounds");
+  for (std::uint32_t index = 0; index < grid_count; ++index) {
+    const auto& line = grid_geometry[index];
+    require(canvas.stroke_line({line.points[0], line.points[1]},
+                               {line.points[2], line.points[3]},
+                               {0.0F, 0.0F, 1.0F, 0.35F}, 1.0F),
+            "record Graph grid line");
+  }
+  for (std::uint32_t index = 0; index < axis_count; ++index) {
+    const auto& axis = axis_geometry[index];
+    require(canvas.stroke_line({axis.points[0], axis.points[1]},
+                               {axis.points[2], axis.points[3]},
+                               {0.0F, 1.0F, 0.0F, 1.0F}, 1.5F),
+            "record Graph axis");
+  }
+  for (std::uint32_t index = 0; index < line_count; ++index) {
+    const auto& segment = line_geometry[index];
+    require(canvas.stroke_line({segment.points[0], segment.points[1]},
+                               {segment.points[2], segment.points[3]},
+                               {1.0F, 0.0F, 0.0F, 1.0F}, 2.0F),
+            "record Graph series segment");
+  }
+  require(plot_clip.close(), "close Graph plot clip");
+
+  for (std::uint32_t sector_index = 0; sector_index < sector_count;
+       ++sector_index) {
+    const auto& sector = sectors[sector_index];
+    Path path;
+    constexpr std::size_t arc_steps = 20;
+    const double sweep = sector.end_angle - sector.start_angle;
+    for (std::size_t step = 0; step <= arc_steps; ++step) {
+      const double angle = sector.start_angle +
+                           sweep * static_cast<double>(step) / arc_steps;
+      const plainroot::render::Point point{
+          sector.points[0] + std::cos(angle) * sector.radius,
+          sector.points[1] + std::sin(angle) * sector.radius};
+      if (step == 0)
+        path.move_to(point);
+      else
+        path.line_to(point);
+    }
+    for (std::size_t step = arc_steps + 1; step-- > 0;) {
+      const double angle = sector.start_angle +
+                           sweep * static_cast<double>(step) / arc_steps;
+      path.line_to({sector.points[0] + std::cos(angle) * sector.inner_radius,
+                    sector.points[1] + std::sin(angle) * sector.inner_radius});
+    }
+    path.close();
+    const Color color = sector_index == 0 ? Color{1.0F, 0.7F, 0.0F, 1.0F}
+                                          : Color{0.0F, 0.3F, 1.0F, 1.0F};
+    require(canvas.fill_path(path, color), "record Graph polar sector path");
+  }
+  constexpr plainroot::render::Point label_baseline{10.0, 90.0};
+  require(canvas.draw_text_layout(label, label_baseline,
+                                  {1.0F, 1.0F, 1.0F, 1.0F}),
+          "record Graph axis label");
+  require(canvas.finish(), "finish Graph Canvas2D commands");
+
+  test.render_commands(commands.native_handle());
+  plainroot_render_text_layout_destroy(label);
+
+  test.expect(4, 23, {0, 0, 0, 0});
+  test.expect(82, 23, {0, 0, 0, 0});
+  test.expect(30, 23, {255, 0, 0, 255}, 8);
+  test.expect(40, 40, {0, 255, 0, 255}, 8);
+  test.expect(115, 96, {255, 179, 0, 255}, 8);
+  test.expect(87, 96, {0, 77, 255, 255}, 8);
+  test.expect(101, 96, {0, 0, 0, 0});
+
+  const int label_left = static_cast<int>(std::floor(
+      label_baseline.x + label_metrics.ink_x)) - 2;
+  const int label_top = static_cast<int>(std::floor(
+      label_baseline.y + label_metrics.ink_y)) - 2;
+  const int label_right = static_cast<int>(std::ceil(
+      label_baseline.x + label_metrics.ink_x + label_metrics.ink_width)) + 2;
+  const int label_bottom = static_cast<int>(std::ceil(
+      label_baseline.y + label_metrics.ink_y + label_metrics.ink_height)) + 2;
+  bool label_ink = false;
+  for (int y = std::max(0, label_top);
+       y < std::min(static_cast<int>(test.height), label_bottom); ++y) {
+    for (int x = std::max(0, label_left);
+         x < std::min(static_cast<int>(test.width), label_right); ++x) {
+      const auto alpha = test.pixels[
+          (static_cast<std::size_t>(y) * test.width +
+           static_cast<std::size_t>(x)) * 4 + 3];
+      if (alpha > 16) label_ink = true;
+    }
+  }
+  require(label_ink, "Graph axis tick label reaches Vulkan pixels");
+}
+#endif
 } // namespace
 
 int main(int argc, char** argv) {
@@ -895,6 +1114,9 @@ int main(int argc, char** argv) {
     else if (scenario == "paths") paths(test);
     else if (scenario == "transforms") transforms(test);
     else if (scenario == "host-text") host_text_layout_transform(test);
+#ifdef PLAINROOT_GRAPH_PIXEL_TESTS
+    else if (scenario == "graph-scene") graph_scene(test);
+#endif
     else throw std::runtime_error("unknown pixel test scenario");
     return 0;
   } catch (const std::exception& error) {

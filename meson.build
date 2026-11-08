@@ -105,6 +105,17 @@ foreach scenario : ['uploads', 'draws', 'legacy-redraw', 'extended-redraw',
   test('Vulkan renderer regression - ' + scenario, renderer_regression_tests,
        args: [scenario])
 endforeach
+graph_dep = dependency('plainroot-graph', required: false)
+renderer_pixel_cpp_args = [
+  '-DPLAINROOT_GFX_VULKAN_SHADER_DIR="' + meson.current_build_dir() / 'shaders' + '"',
+  '-DPLAINROOT_TEST_FONT_PATH="' + meson.current_source_dir() / 'tests/assets/coverage.bdf' + '"',
+]
+renderer_pixel_dependencies = [vulkan_dep, render_dep, core_dep, freetype_dep,
+                               harfbuzz_dep, dl_dep]
+if graph_dep.found()
+  renderer_pixel_cpp_args += ['-DPLAINROOT_GRAPH_PIXEL_TESTS']
+  renderer_pixel_dependencies += [graph_dep]
+endif
 renderer_pixel_tests = executable(
   'plainroot-gfx-vulkan-renderer-pixel-tests',
   ['tests/renderer_pixel_test.cpp', 'src/renderer.cpp',
@@ -112,12 +123,8 @@ renderer_pixel_tests = executable(
    'src/vulkan_context.cpp', 'src/text_atlas.cpp',
    shader_targets],
   include_directories: include_directories('src', 'include'),
-  cpp_args: [
-    '-DPLAINROOT_GFX_VULKAN_SHADER_DIR="' + meson.current_build_dir() / 'shaders' + '"',
-    '-DPLAINROOT_TEST_FONT_PATH="' + meson.current_source_dir() / 'tests/assets/coverage.bdf' + '"',
-  ],
-  dependencies: [vulkan_dep, render_dep, core_dep, freetype_dep,
-                 harfbuzz_dep, dl_dep],
+  cpp_args: renderer_pixel_cpp_args,
+  dependencies: renderer_pixel_dependencies,
 )
 foreach scenario : ['strokes', 'blending', 'glyphs', 'arcs', 'waves', 'layers',
                     'paths', 'transforms', 'host-text']
@@ -126,6 +133,13 @@ foreach scenario : ['strokes', 'blending', 'glyphs', 'arcs', 'waves', 'layers',
        env: ['PLAINROOT_GFX_VULKAN_SHADER_DIR=' +
              meson.current_build_dir() / 'shaders'])
 endforeach
+
+if graph_dep.found()
+  test('Vulkan pixels - graph scene', renderer_pixel_tests,
+       args: ['graph-scene'], suite: 'pixels', timeout: 30,
+       env: ['PLAINROOT_GFX_VULKAN_SHADER_DIR=' +
+             meson.current_build_dir() / 'shaders'])
+endif
 
 # Opt-in software-driver matrix; do not change the normal driver selection.
 fs = import('fs')
