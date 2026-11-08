@@ -197,6 +197,18 @@ class ProfileTimer final {
   bool active_ = true;
 };
 
+void trace_profile_event(const char* event, double elapsed_ms,
+                         std::uint64_t target = 0) {
+  if (!profile_metrics().enabled) return;
+  const auto steady_ns = std::chrono::duration_cast<std::chrono::nanoseconds>(
+      std::chrono::steady_clock::now().time_since_epoch()).count();
+  std::fprintf(stderr,
+      "plainroot-gfx-vulkan-profile event=%s steady_ns=%llu target=%llu "
+      "elapsed_ms=%.3f\n",
+      event, static_cast<unsigned long long>(steady_ns),
+      static_cast<unsigned long long>(target), elapsed_ms);
+}
+
 std::atomic<plainroot_render_image_id> next_runtime_image_id{1};
 
 const char* result_name(VkResult result) {
@@ -1573,12 +1585,17 @@ bool VulkanRenderer::reconcile(std::string* error) {
     return false;
   }
   if (!context_.has_present_fences()) {
+    const auto wait_started = std::chrono::steady_clock::now();
     const VkResult idle_result = vkDeviceWaitIdle(context_.device());
+    trace_profile_event("reconcile-device-wait-idle",
+        std::chrono::duration<double, std::milli>(
+            std::chrono::steady_clock::now() - wait_started).count());
     if (idle_result != VK_SUCCESS) {
       fail(error, "vkDeviceWaitIdle(before output update)", idle_result);
       return false;
     }
   } else {
+    const auto wait_started = std::chrono::steady_clock::now();
     bool pending = false;
     for (const auto& output : outputs_) {
       if (output->in_flight != VK_NULL_HANDLE && output->submission_pending) {
@@ -1603,11 +1620,21 @@ bool VulkanRenderer::reconcile(std::string* error) {
         deferred_recreate_ = needs_recreate_;
       needs_recreate_ = true;
       reconcile_waiting_for_present_ = true;
+      trace_profile_event("reconcile-present-pending",
+          std::chrono::duration<double, std::milli>(
+              std::chrono::steady_clock::now() - wait_started).count());
       return true;
     }
+    trace_profile_event("reconcile-present-fence-check",
+        std::chrono::duration<double, std::milli>(
+            std::chrono::steady_clock::now() - wait_started).count());
   }
   std::vector<RenderTarget> current_targets;
+  const auto target_query_started = std::chrono::steady_clock::now();
   if (!targets(&current_targets, error)) return false;
+  trace_profile_event("reconcile-target-query",
+      std::chrono::duration<double, std::milli>(
+          std::chrono::steady_clock::now() - target_query_started).count());
   const bool force_recreate = needs_recreate_ &&
       (!reconcile_waiting_for_present_ || deferred_recreate_);
   reconcile_waiting_for_present_ = false;
@@ -1661,7 +1688,13 @@ bool VulkanRenderer::reconcile(std::string* error) {
       ++it;
       continue;
     }
+    const auto destroy_started = std::chrono::steady_clock::now();
+    const auto stale_target_id = (*it)->global_name;
     destroy_output_frame(*(*it));
+    trace_profile_event("reconcile-destroy-stale-output",
+        std::chrono::duration<double, std::milli>(
+            std::chrono::steady_clock::now() - destroy_started).count(),
+        stale_target_id);
     it = outputs_.erase(it);
   }
 
@@ -1677,12 +1710,22 @@ bool VulkanRenderer::reconcile(std::string* error) {
                  output->user_tag == target.user_tag;
         });
     if (existing != outputs_.end()) continue;
+    const auto surface_started = std::chrono::steady_clock::now();
     if (!create_surface(target, error)) return false;
+    trace_profile_event("reconcile-create-surface",
+        std::chrono::duration<double, std::milli>(
+            std::chrono::steady_clock::now() - surface_started).count(),
+        target.target_id);
+    const auto frame_started = std::chrono::steady_clock::now();
     if (!create_output_frame(target, outputs_.back()->surface, error)) {
       destroy_output_frame(*outputs_.back());
       outputs_.pop_back();
       return false;
     }
+    trace_profile_event("reconcile-create-output-frame",
+        std::chrono::duration<double, std::milli>(
+            std::chrono::steady_clock::now() - frame_started).count(),
+        target.target_id);
     if (force_recreate) {
       const auto retained = std::find_if(retained_frames.begin(), retained_frames.end(),
           [&](const auto& value) {
@@ -1849,6 +1892,7 @@ bool VulkanRenderer::create_output_frames(std::string* error) {
 bool VulkanRenderer::create_output_frame(const RenderTarget& target,
                                          VkSurfaceKHR surface,
                                          std::string* error) {
+  const auto create_started = std::chrono::steady_clock::now();
   OutputFrame* output = nullptr;
   for (auto& candidate : outputs_)
     if (candidate->surface == surface &&
@@ -1860,6 +1904,7 @@ bool VulkanRenderer::create_output_frame(const RenderTarget& target,
   const RendererSettings& settings = settings_it == output_settings_.end()
                                         ? default_settings_
                                         : settings_it->second;
+  const auto surface_setup_started = std::chrono::steady_clock::now();
   output->clear_color = settings.clear_color;
   output->audio_reactive = settings.audio_reactive;
   output->audio_gain = settings.audio_gain;
@@ -1945,12 +1990,21 @@ bool VulkanRenderer::create_output_frame(const RenderTarget& target,
   // Retained per-image damage requires every swapchain pixel to remain valid
   // even when the surface is obscured.
   swapchain_info.clipped = VK_FALSE;
+  trace_profile_event("create-frame-surface-setup",
+      std::chrono::duration<double, std::milli>(
+          std::chrono::steady_clock::now() - surface_setup_started).count(),
+      target.target_id);
+  const auto swapchain_started = std::chrono::steady_clock::now();
   result = vkCreateSwapchainKHR(context_.device(), &swapchain_info, nullptr,
                                 &output->swapchain);
   if (result != VK_SUCCESS) {
     fail(error, "vkCreateSwapchainKHR", result);
     return false;
   }
+  trace_profile_event("create-frame-swapchain",
+      std::chrono::duration<double, std::milli>(
+          std::chrono::steady_clock::now() - swapchain_started).count(),
+      target.target_id);
   std::uint32_t swapchain_image_count = 0;
   result = vkGetSwapchainImagesKHR(context_.device(), output->swapchain,
                                    &swapchain_image_count, nullptr);
@@ -2009,14 +2063,36 @@ bool VulkanRenderer::create_output_frame(const RenderTarget& target,
     return false;
   }
   if (output->image) {
-    if (!create_staging_buffer(*output, error) ||
-        !create_solid_resources(*output, error) ||
-        !create_image_resources(*output, error))
+    if (!create_staging_buffer(*output, error))
       return false;
-  } else if (!create_solid_resources(*output, error)) {
+  }
+  const auto solid_resources_started = std::chrono::steady_clock::now();
+  if (!create_solid_resources(*output, error)) {
     return false;
   }
-  return create_text_resources(*output, error);
+  trace_profile_event("create-frame-solid-resources",
+      std::chrono::duration<double, std::milli>(
+          std::chrono::steady_clock::now() - solid_resources_started).count(),
+      target.target_id);
+  if (output->image) {
+    const auto image_resources_started = std::chrono::steady_clock::now();
+    if (!create_image_resources(*output, error)) return false;
+    trace_profile_event("create-frame-image-resources",
+        std::chrono::duration<double, std::milli>(
+            std::chrono::steady_clock::now() - image_resources_started).count(),
+        target.target_id);
+  }
+  const auto text_resources_started = std::chrono::steady_clock::now();
+  if (!create_text_resources(*output, error)) return false;
+  trace_profile_event("create-frame-text-resources",
+      std::chrono::duration<double, std::milli>(
+          std::chrono::steady_clock::now() - text_resources_started).count(),
+      target.target_id);
+  trace_profile_event("create-frame-total",
+      std::chrono::duration<double, std::milli>(
+          std::chrono::steady_clock::now() - create_started).count(),
+      target.target_id);
+  return true;
 }
 
 bool VulkanRenderer::create_staging_buffer(OutputFrame& output,
