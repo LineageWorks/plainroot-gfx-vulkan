@@ -96,7 +96,8 @@ VulkanRenderer::UploadJob::~UploadJob() {
 namespace {
 
 enum class ProfileStage : std::size_t {
-  preparation, fence_wait, command_recording, queue_submit, present, count
+  preparation, fence_wait, render_preparation, acquire_image,
+  command_recording, queue_submit, present, present_call, count
 };
 
 struct ProfileMetrics {
@@ -135,9 +136,12 @@ void record_profile(ProfileStage stage, double milliseconds) {
       "plainroot-gfx-vulkan-profile interval_s=%.2f "
       "prepare_n=%llu prepare_avg_ms=%.3f prepare_max_ms=%.3f "
       "fence_n=%llu fence_avg_ms=%.3f fence_max_ms=%.3f "
+      "render_prepare_n=%llu render_prepare_avg_ms=%.3f render_prepare_max_ms=%.3f "
+      "acquire_n=%llu acquire_avg_ms=%.3f acquire_max_ms=%.3f "
       "record_n=%llu record_avg_ms=%.3f record_max_ms=%.3f "
       "queue_n=%llu queue_avg_ms=%.3f queue_max_ms=%.3f "
       "present_n=%llu present_avg_ms=%.3f present_max_ms=%.3f "
+      "present_call_n=%llu present_call_avg_ms=%.3f present_call_max_ms=%.3f "
       "commands=%llu layers=%llu layer_bytes=%llu peak_layers=%llu peak_layer_bytes=%llu\n",
       elapsed,
       static_cast<unsigned long long>(metrics.counts[0]),
@@ -155,6 +159,15 @@ void record_profile(ProfileStage stage, double milliseconds) {
       static_cast<unsigned long long>(metrics.counts[4]),
       metrics.counts[4] ? metrics.milliseconds[4] / metrics.counts[4] : 0.0,
       metrics.maximum_ms[4],
+      static_cast<unsigned long long>(metrics.counts[5]),
+      metrics.counts[5] ? metrics.milliseconds[5] / metrics.counts[5] : 0.0,
+      metrics.maximum_ms[5],
+      static_cast<unsigned long long>(metrics.counts[6]),
+      metrics.counts[6] ? metrics.milliseconds[6] / metrics.counts[6] : 0.0,
+      metrics.maximum_ms[6],
+      static_cast<unsigned long long>(metrics.counts[7]),
+      metrics.counts[7] ? metrics.milliseconds[7] / metrics.counts[7] : 0.0,
+      metrics.maximum_ms[7],
       static_cast<unsigned long long>(metrics.command_count),
       static_cast<unsigned long long>(metrics.layer_count),
       static_cast<unsigned long long>(metrics.layer_bytes),
@@ -3050,6 +3063,7 @@ bool VulkanRenderer::render_output(OutputFrame& output, std::string* error) {
     return false;
   }
   output.submission_pending = false;
+  ProfileTimer render_preparation(ProfileStage::render_preparation);
   // Reserve space for every stroke before acquiring a swapchain image. Once
   // acquired, allocation failure would also require retiring that acquisition.
   const auto& active_commands = output.has_frame_submission
@@ -3132,11 +3146,14 @@ bool VulkanRenderer::render_output(OutputFrame& output, std::string* error) {
   }
   if (context_.has_present_fences())
     output.present_fences.reserve(output.present_fences.size() + 1);
+  render_preparation.finish();
   std::uint32_t image_index = 0;
+  ProfileTimer acquire_image(ProfileStage::acquire_image);
   result = vkAcquireNextImageKHR(context_.device(), output.swapchain,
                                  kGpuWaitTimeoutNs,
                                  output.image_available, VK_NULL_HANDLE,
                                  &image_index);
+  acquire_image.finish();
   if (result == VK_TIMEOUT) return true;
   if (result == VK_ERROR_OUT_OF_DATE_KHR) {
     needs_recreate_ = true;
@@ -4097,7 +4114,9 @@ VkResult VulkanRenderer::present_output(OutputFrame& output,
     fence_info.pFences = &present_fence;
     present.pNext = &fence_info;
   }
+  ProfileTimer present_call(ProfileStage::present_call);
   const VkResult result = vkQueuePresentKHR(context_.queue(), &present);
+  present_call.finish();
   if (result == VK_ERROR_DEVICE_LOST) {
     fail(error, "vkQueuePresentKHR", result);
     if (present_fence != VK_NULL_HANDLE)
