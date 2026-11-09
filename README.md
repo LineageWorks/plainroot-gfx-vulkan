@@ -154,6 +154,12 @@ For development runs that use an uninstalled renderer build, set
 overrides the installed shader path so shader edits can be checked without
 installing the library or shader files.
 
+For render timing, set `PLAINROOT_PROFILE_RENDER=1` to enable aggregate stage
+statistics. `PLAINROOT_PROFILE_RENDER_STAGES=1` also logs the selected Vulkan
+device and per-frame preparation, fence wait, image acquisition, command
+recording, queue submission, and present-call durations. These diagnostics are
+development-only and are not part of the public API.
+
 ## License
 
 Copyright © 2026 Alexei Nasra. This project is licensed under the GNU Lesser General Public License, version 3 or any later version. See [LICENSE](LICENSE) and [COPYING](COPYING).

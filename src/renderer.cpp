@@ -100,10 +100,35 @@ enum class ProfileStage : std::size_t {
   command_recording, queue_submit, present, present_call, count
 };
 
+bool profile_flag_enabled(const char* name) {
+  const char* value = std::getenv(name);
+  return value != nullptr && value[0] != '\0' && value[0] != '0';
+}
+
+const char* profile_stage_name(ProfileStage stage) {
+  switch (stage) {
+    case ProfileStage::preparation: return "preparation";
+    case ProfileStage::fence_wait: return "fence_wait";
+    case ProfileStage::render_preparation: return "render_preparation";
+    case ProfileStage::acquire_image: return "acquire_image";
+    case ProfileStage::command_recording: return "command_recording";
+    case ProfileStage::queue_submit: return "queue_submit";
+    case ProfileStage::present: return "present";
+    case ProfileStage::present_call: return "present_call";
+    case ProfileStage::count: break;
+  }
+  return "unknown";
+}
+
 struct ProfileMetrics {
   bool enabled = [] {
     const char* value = std::getenv("PLAINROOT_PROFILE_RENDER");
-    return value != nullptr && value[0] != '\0' && value[0] != '0';
+    const char* stages = std::getenv("PLAINROOT_PROFILE_RENDER_STAGES");
+    const bool regular_enabled =
+        value != nullptr && value[0] != '\0' && value[0] != '0';
+    const bool stages_enabled =
+        stages != nullptr && stages[0] != '\0' && stages[0] != '0';
+    return regular_enabled || stages_enabled;
   }();
   std::chrono::steady_clock::time_point started =
       std::chrono::steady_clock::now();
@@ -125,6 +150,15 @@ ProfileMetrics& profile_metrics() {
 void record_profile(ProfileStage stage, double milliseconds) {
   auto& metrics = profile_metrics();
   if (!metrics.enabled) return;
+  if (profile_flag_enabled("PLAINROOT_PROFILE_RENDER_STAGES")) {
+    const auto steady_ns = std::chrono::duration_cast<std::chrono::nanoseconds>(
+        std::chrono::steady_clock::now().time_since_epoch()).count();
+    std::fprintf(stderr,
+        "plainroot-gfx-vulkan-profile event=stage steady_ns=%llu "
+        "stage=%s elapsed_ms=%.3f\n",
+        static_cast<unsigned long long>(steady_ns), profile_stage_name(stage),
+        milliseconds);
+  }
   const auto index = static_cast<std::size_t>(stage);
   metrics.milliseconds[index] += milliseconds;
   metrics.maximum_ms[index] = std::max(metrics.maximum_ms[index], milliseconds);

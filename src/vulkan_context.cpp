@@ -1,6 +1,8 @@
 #include "vulkan_context.hpp"
 
 #include <algorithm>
+#include <cstdio>
+#include <cstdlib>
 #include <cstring>
 #include <vector>
 
@@ -37,6 +39,11 @@ bool has_device_extension(VkPhysicalDevice device, const char* wanted) {
                      [wanted](const VkExtensionProperties& extension) {
                        return std::strcmp(extension.extensionName, wanted) == 0;
                      });
+}
+
+bool render_stage_profile_enabled() {
+  const char* value = std::getenv("PLAINROOT_PROFILE_RENDER_STAGES");
+  return value != nullptr && value[0] != '\0' && value[0] != '0';
 }
 
 bool has_instance_extension(const char* wanted) {
@@ -162,6 +169,18 @@ bool VulkanContext::select_device(std::span<const VkSurfaceKHR> surfaces,
         queue_family_ = family;
         present_fences_enabled_ = surface_maintenance_enabled_ &&
                                   supports_present_fences(instance_, device);
+        if (render_stage_profile_enabled()) {
+          VkPhysicalDeviceProperties properties{};
+          vkGetPhysicalDeviceProperties(device, &properties);
+          std::fprintf(
+              stderr,
+              "plainroot-gfx-vulkan-profile event=device vendor_id=0x%04x "
+              "device_id=0x%04x type=%u queue_family=%u present_fences=%u "
+              "name=%s\n",
+              properties.vendorID, properties.deviceID,
+              static_cast<unsigned>(properties.deviceType), family,
+              present_fences_enabled_ ? 1U : 0U, properties.deviceName);
+        }
         return true;
       }
     }
