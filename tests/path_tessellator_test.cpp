@@ -52,10 +52,11 @@ bool fill(std::span<const PathSegment> segments,
 bool stroke(std::span<const PathSegment> segments,
             plainroot_render_path_cap_v2 cap,
             std::vector<plainroot::graphics::detail::PathVertex>* triangles,
-            double* area, double* minimum_x, double* maximum_x) {
+            double* area, double* minimum_x, double* maximum_x,
+            float width = 4.0F) {
   plainroot_render_command_v2 command{};
   std::vector<double> packed;
-  if (!plainroot::render::make_path_stroke(common(), segments, 4.0F,
+  if (!plainroot::render::make_path_stroke(common(), segments, width,
           plainroot::render::PathJoin::miter,
           static_cast<plainroot::render::PathCap>(cap), 4.0F, &command,
           packed) || !plainroot_render_command_v2_validate(&command))
@@ -176,6 +177,33 @@ int main() {
                  "round cap area %.3f (square %.3f), bounds %.3f..%.3f\n",
                  round_area, square_area, round_min, round_max);
     return 8;
+  }
+
+  // Independent subpaths are common in compound paths. Check their thin stroke
+  // bounds and area while the tessellator skips exact intersection work for
+  // edge pairs whose bounds cannot overlap.
+  std::vector<PathSegment> separate_lines;
+  separate_lines.reserve(128);
+  constexpr std::size_t line_count = 64;
+  for (std::size_t index = 0; index < line_count; ++index) {
+    const double y = 1.0 + 18.0 * static_cast<double>(index) /
+                               static_cast<double>(line_count - 1);
+    separate_lines.push_back(
+        {.verb = PathVerb::move_to, .coordinates = {1.0, y, 0, 0, 0, 0}});
+    separate_lines.push_back(
+        {.verb = PathVerb::line_to, .coordinates = {19.0, y, 0, 0, 0, 0}});
+  }
+  double separate_area = 0.0;
+  double separate_min = 0.0;
+  double separate_max = 0.0;
+  if (!stroke(separate_lines, PLAINROOT_RENDER_PATH_CAP_BUTT, &triangles,
+              &separate_area, &separate_min, &separate_max, 0.1F) ||
+      !near(separate_area, 64.0 * 18.0 * 0.1) ||
+      !near(separate_min, 1.0) || !near(separate_max, 19.0)) {
+    std::fprintf(stderr,
+                 "independent strokes produced area %.3f and bounds %.3f..%.3f\n",
+                 separate_area, separate_min, separate_max);
+    return 9;
   }
   return 0;
 }

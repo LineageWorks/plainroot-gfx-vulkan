@@ -218,7 +218,24 @@ bool add_trapezoid(const Edge& left, const Edge& right, double y0, double y1,
          append_triangle(l0, r1, l1, origin, triangles, error);
 }
 
+bool bounds_are_separated(const Edge& first, const Edge& second) {
+  const double first_min_x = std::min(first.a.x, first.b.x);
+  const double first_max_x = std::max(first.a.x, first.b.x);
+  const double first_min_y = std::min(first.a.y, first.b.y);
+  const double first_max_y = std::max(first.a.y, first.b.y);
+  const double second_min_x = std::min(second.a.x, second.b.x);
+  const double second_max_x = std::max(second.a.x, second.b.x);
+  const double second_min_y = std::min(second.a.y, second.b.y);
+  const double second_max_y = std::max(second.a.y, second.b.y);
+  return first_max_x < second_min_x || second_max_x < first_min_x ||
+         first_max_y < second_min_y || second_max_y < first_min_y;
+}
+
 bool line_intersection_y(const Edge& first, const Edge& second, double* y) {
+  // Most edges in a stroked polyline do not intersect. Reject disjoint bounds
+  // before doing the hypot and cross-product work used for exact intersection
+  // checks; this especially helps paths containing many independent subpaths.
+  if (bounds_are_separated(first, second)) return false;
   const Point r = subtract(first.b, first.a);
   const Point s = subtract(second.b, second.a);
   const double denominator = cross(r, s);
