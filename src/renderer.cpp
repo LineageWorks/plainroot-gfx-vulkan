@@ -256,6 +256,18 @@ void trace_profile_event(const char* event, double elapsed_ms,
       static_cast<unsigned long long>(target), elapsed_ms);
 }
 
+void trace_initialize_phase(const char* phase, double elapsed_ms,
+                            bool success) {
+  if (!profile_metrics().enabled) return;
+  const auto steady_ns = std::chrono::duration_cast<std::chrono::nanoseconds>(
+      std::chrono::steady_clock::now().time_since_epoch()).count();
+  std::fprintf(stderr,
+      "plainroot-gfx-vulkan-profile event=initialize-phase steady_ns=%llu "
+      "phase=%s elapsed_ms=%.3f success=%u\n",
+      static_cast<unsigned long long>(steady_ns), phase, elapsed_ms,
+      success ? 1U : 0U);
+}
+
 std::atomic<plainroot_render_image_id> next_runtime_image_id{1};
 
 const char* result_name(VkResult result) {
@@ -1606,7 +1618,20 @@ bool VulkanRenderer::initialize(std::string* error) {
   extensions.reserve(instance_extension_storage_.size());
   for (const auto& extension : instance_extension_storage_)
     extensions.push_back(extension.c_str());
-  if (!context_.create_instance(extensions, error) || !create_surfaces(error)) {
+
+  const auto run_phase = [](const char* name, const auto& operation) {
+    const auto started = std::chrono::steady_clock::now();
+    const bool success = operation();
+    trace_initialize_phase(name,
+        std::chrono::duration<double, std::milli>(
+            std::chrono::steady_clock::now() - started).count(),
+        success);
+    return success;
+  };
+  if (!run_phase("create-instance", [&] {
+        return context_.create_instance(extensions, error);
+      }) ||
+      !run_phase("create-surfaces", [&] { return create_surfaces(error); })) {
     shutdown();
     return false;
   }
@@ -1614,10 +1639,21 @@ bool VulkanRenderer::initialize(std::string* error) {
   presentation_surfaces.reserve(outputs_.size());
   for (const auto& output : outputs_)
     presentation_surfaces.push_back(output->surface);
-  if (!context_.select_device(presentation_surfaces, error) ||
-      !context_.create_device(error) || !context_.create_command_pool(error) ||
-      !create_text_atlas(error) ||
-      !create_output_frames(error)) {
+  if (!run_phase("select-device", [&] {
+        return context_.select_device(presentation_surfaces, error);
+      }) ||
+      !run_phase("create-device", [&] {
+        return context_.create_device(error);
+      }) ||
+      !run_phase("create-command-pool", [&] {
+        return context_.create_command_pool(error);
+      }) ||
+      !run_phase("create-text-atlas", [&] {
+        return create_text_atlas(error);
+      }) ||
+      !run_phase("create-output-frames", [&] {
+        return create_output_frames(error);
+      })) {
     shutdown();
     return false;
   }

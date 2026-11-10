@@ -156,9 +156,12 @@ installing the library or shader files.
 
 For render timing, set `PLAINROOT_PROFILE_RENDER=1` to enable aggregate stage
 statistics. `PLAINROOT_PROFILE_RENDER_STAGES=1` also logs the selected Vulkan
-device and per-frame preparation, fence wait, image acquisition, command
-recording, queue submission, and present-call durations. These diagnostics are
-development-only and are not part of the public API.
+device, each renderer-initialization phase, and per-frame preparation, fence
+wait, image acquisition, command recording, queue submission, and present-call
+durations. Initialization phases include instance and surface creation, device
+selection and creation, command-pool setup, text-atlas creation, and output
+frame setup. These diagnostics are development-only and are not part of the
+public API.
 
 ## License
 
