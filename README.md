@@ -74,6 +74,11 @@ API:
   scene change is accumulated for all images; an image's pending region is
   consumed after its submission, while other images catch up when acquired.
   New swapchain images begin with full damage.
+- The V1 renderer creation API retains FIFO presentation. The additive V2
+  options accept a presentation policy, including a low-latency preference for
+  MAILBOX with at least three images when supported; FIFO remains the fallback.
+  Toolkit windows retain FIFO by default until a real-window comparison shows
+  a benefit. This policy is not itself a measured latency claim.
 - The `user_tag` value is borrowed identity metadata. It is never dereferenced
   or owned by the renderer and must remain a stable value while submitted
   commands refer to it.

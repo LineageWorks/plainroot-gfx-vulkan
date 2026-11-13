@@ -1,6 +1,7 @@
 #include "renderer_resources.hpp"
 #include "polygon_mesh.hpp"
 #include "path_tessellator.hpp"
+#include "present_mode.hpp"
 #include "solid_shape.hpp"
 
 #include <plainroot/core/filesystem.hpp>
@@ -254,6 +255,19 @@ void trace_profile_event(const char* event, double elapsed_ms,
       "elapsed_ms=%.3f\n",
       event, static_cast<unsigned long long>(steady_ns),
       static_cast<unsigned long long>(target), elapsed_ms);
+}
+
+void trace_present_mode(std::uint64_t target, VkPresentModeKHR mode,
+                        std::uint32_t image_count) {
+  if (!profile_metrics().enabled) return;
+  const auto steady_ns = std::chrono::duration_cast<std::chrono::nanoseconds>(
+      std::chrono::steady_clock::now().time_since_epoch()).count();
+  const char* name = mode == VK_PRESENT_MODE_MAILBOX_KHR ? "mailbox" : "fifo";
+  std::fprintf(stderr,
+      "plainroot-gfx-vulkan-profile event=present-mode steady_ns=%llu "
+      "target=%llu mode=%s image_count=%u\n",
+      static_cast<unsigned long long>(steady_ns),
+      static_cast<unsigned long long>(target), name, image_count);
 }
 
 void trace_initialize_phase(const char* phase, double elapsed_ms,
@@ -555,9 +569,11 @@ void mark_command_damage(const plainroot_render_command_v1& command,
 VulkanRenderer::VulkanRenderer(
     const plainroot_gfx_vulkan_options_v1& options,
     const plainroot_gfx_vulkan_surface_provider_v1& provider,
-    std::vector<std::string> instance_extensions)
+    std::vector<std::string> instance_extensions,
+    bool prefer_low_latency_presentation)
     : surface_provider_(provider),
-      instance_extension_storage_(std::move(instance_extensions)) {
+      instance_extension_storage_(std::move(instance_extensions)),
+      prefer_low_latency_presentation_(prefer_low_latency_presentation) {
   std::copy(std::begin(options.default_settings.clear_color),
             std::end(options.default_settings.clear_color),
             default_settings_.clear_color.begin());
@@ -2003,6 +2019,36 @@ bool VulkanRenderer::create_output_frame(const RenderTarget& target,
     fail(error, "vkGetPhysicalDeviceSurfaceCapabilitiesKHR", result);
     return false;
   }
+
+  std::uint32_t present_mode_count = 0;
+  result = vkGetPhysicalDeviceSurfacePresentModesKHR(
+      context_.physical_device(), surface, &present_mode_count, nullptr);
+  if (result != VK_SUCCESS || present_mode_count == 0) {
+    if (result != VK_SUCCESS)
+      fail(error, "vkGetPhysicalDeviceSurfacePresentModesKHR", result);
+    else if (error != nullptr)
+      *error = "target surface has no Vulkan presentation modes";
+    return false;
+  }
+  std::vector<VkPresentModeKHR> present_modes(present_mode_count);
+  result = vkGetPhysicalDeviceSurfacePresentModesKHR(
+      context_.physical_device(), surface, &present_mode_count,
+      present_modes.data());
+  if (result != VK_SUCCESS) {
+    fail(error, "vkGetPhysicalDeviceSurfacePresentModesKHR", result);
+    return false;
+  }
+  const auto present_selection = detail::select_present_mode(
+      present_modes, capabilities.minImageCount, capabilities.maxImageCount,
+      prefer_low_latency_presentation_);
+  if (!present_selection) {
+    if (error != nullptr)
+      *error = "target surface does not provide the required FIFO presentation mode";
+    return false;
+  }
+  trace_present_mode(target.target_id, present_selection->mode,
+                     present_selection->image_count);
+
   constexpr VkImageUsageFlags required_usage =
       VK_IMAGE_USAGE_TRANSFER_DST_BIT | VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT;
   if ((capabilities.supportedUsageFlags & required_usage) != required_usage) {
@@ -2047,12 +2093,9 @@ bool VulkanRenderer::create_output_frame(const RenderTarget& target,
   }
   mark_full_damage(*output);
 
-  std::uint32_t image_count = std::max(2u, capabilities.minImageCount);
-  if (capabilities.maxImageCount != 0)
-    image_count = std::min(image_count, capabilities.maxImageCount);
   VkSwapchainCreateInfoKHR swapchain_info{VK_STRUCTURE_TYPE_SWAPCHAIN_CREATE_INFO_KHR};
   swapchain_info.surface = surface;
-  swapchain_info.minImageCount = image_count;
+  swapchain_info.minImageCount = present_selection->image_count;
   swapchain_info.imageFormat = format.format;
   swapchain_info.imageColorSpace = format.colorSpace;
   swapchain_info.imageExtent = output->extent;
@@ -2069,7 +2112,7 @@ bool VulkanRenderer::create_output_frame(const RenderTarget& target,
           : "opaque target requires opaque composite alpha support";
     return false;
   }
-  swapchain_info.presentMode = VK_PRESENT_MODE_FIFO_KHR;
+  swapchain_info.presentMode = present_selection->mode;
   // Retained per-image damage requires every swapchain pixel to remain valid
   // even when the surface is obscured.
   swapchain_info.clipped = VK_FALSE;

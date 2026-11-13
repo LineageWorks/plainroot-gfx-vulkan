@@ -1,6 +1,7 @@
 // GPU entry points below model delayed completion and command recording. The
 // renderer and its resource ownership code are the same sources as the library.
 #include "renderer_resources.hpp"
+#include "present_mode.hpp"
 
 #include <cassert>
 #include <cstring>
@@ -140,6 +141,43 @@ VKAPI_ATTR VkResult VKAPI_CALL vkMapMemory(VkDevice, VkDeviceMemory, VkDeviceSiz
 
 namespace plainroot::graphics {
 struct RendererRegressionTest {
+  static void present_modes() {
+    using plainroot::graphics::detail::select_present_mode;
+    const std::vector<VkPresentModeKHR> with_mailbox = {
+        VK_PRESENT_MODE_FIFO_KHR, VK_PRESENT_MODE_MAILBOX_KHR};
+    auto selection = select_present_mode(with_mailbox, 2, 0, true);
+    assert(selection.has_value());
+    assert(selection->mode == VK_PRESENT_MODE_MAILBOX_KHR);
+    assert(selection->image_count == 3);
+
+    selection = select_present_mode(with_mailbox, 2, 0, false);
+    assert(selection.has_value());
+    assert(selection->mode == VK_PRESENT_MODE_FIFO_KHR);
+    assert(selection->image_count == 2);
+
+    selection = select_present_mode(with_mailbox, 2, 2, true);
+    assert(selection.has_value());
+    assert(selection->mode == VK_PRESENT_MODE_FIFO_KHR);
+    assert(selection->image_count == 2);
+
+    selection = select_present_mode(with_mailbox, 3, 4, true);
+    assert(selection.has_value());
+    assert(selection->mode == VK_PRESENT_MODE_MAILBOX_KHR);
+    assert(selection->image_count == 3);
+
+    selection = select_present_mode(
+        std::vector<VkPresentModeKHR>{VK_PRESENT_MODE_FIFO_KHR}, 1, 2, true);
+    assert(selection.has_value());
+    assert(selection->mode == VK_PRESENT_MODE_FIFO_KHR);
+    assert(selection->image_count == 2);
+
+    assert(!select_present_mode(
+        std::vector<VkPresentModeKHR>{VK_PRESENT_MODE_IMMEDIATE_KHR}, 2, 0,
+        true));
+    assert(!select_present_mode(with_mailbox, 0, 0, true));
+    assert(!select_present_mode(with_mailbox, 3, 2, true));
+  }
+
   static std::unique_ptr<VulkanRenderer> renderer() {
     auto result = std::make_unique<VulkanRenderer>(
         plainroot_gfx_vulkan_options_v1{}, plainroot_gfx_vulkan_surface_provider_v1{},
@@ -377,6 +415,7 @@ int main(int argc, char** argv) {
   using Test = plainroot::graphics::RendererRegressionTest;
   const std::string_view name = argv[1];
   if (name == "uploads") Test::lifetime(false);
+  else if (name == "present-modes") Test::present_modes();
   else if (name == "draws") Test::lifetime(true);
   else if (name == "legacy-redraw") Test::submission(false, false, false);
   else if (name == "extended-redraw") Test::submission(true, false, false);

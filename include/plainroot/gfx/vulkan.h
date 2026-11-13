@@ -152,10 +152,30 @@ typedef struct plainroot_gfx_vulkan_options_v1 {
   size_t instance_extension_count;
 } plainroot_gfx_vulkan_options_v1;
 
+typedef enum plainroot_gfx_vulkan_presentation_policy_v2 {
+  /* Preserve the renderer's FIFO presentation behavior. */
+  PLAINROOT_GFX_VULKAN_PRESENTATION_POLICY_FIFO = 0,
+  /* Prefer MAILBOX when available, with FIFO as the required fallback. */
+  PLAINROOT_GFX_VULKAN_PRESENTATION_POLICY_LOW_LATENCY = 1,
+} plainroot_gfx_vulkan_presentation_policy_v2;
+
+/* V2 embeds the complete V1 renderer options and adds an explicit
+ * presentation policy. V1 creation continues to use FIFO. */
+typedef struct plainroot_gfx_vulkan_options_v2 {
+  uint32_t struct_size;
+  plainroot_gfx_vulkan_options_v1 base;
+  uint32_t presentation_policy;
+} plainroot_gfx_vulkan_options_v2;
+
 PLAINROOT_GFX_VULKAN_API uint32_t plainroot_gfx_vulkan_abi_version(void);
 PLAINROOT_GFX_VULKAN_API plainroot_gfx_vulkan_renderer *
 plainroot_gfx_vulkan_renderer_create(
     const plainroot_gfx_vulkan_options_v1 *options,
+    const plainroot_gfx_vulkan_surface_provider_v1 *surface_provider,
+    char *error_buffer, size_t error_buffer_size);
+PLAINROOT_GFX_VULKAN_API plainroot_gfx_vulkan_renderer *
+plainroot_gfx_vulkan_renderer_create_v2(
+    const plainroot_gfx_vulkan_options_v2 *options,
     const plainroot_gfx_vulkan_surface_provider_v1 *surface_provider,
     char *error_buffer, size_t error_buffer_size);
 PLAINROOT_GFX_VULKAN_API void plainroot_gfx_vulkan_renderer_destroy(

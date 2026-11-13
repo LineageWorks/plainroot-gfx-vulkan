@@ -97,7 +97,15 @@ renderer_regression_tests = executable(
                  harfbuzz_dep, dl_dep],
   override_options: ['b_ndebug=false'],
 )
-foreach scenario : ['uploads', 'draws', 'legacy-redraw', 'extended-redraw',
+api_options_tests = executable(
+  'plainroot-gfx-vulkan-api-options-tests',
+  'tests/api_options_test.cpp',
+  include_directories: include_directories('include'),
+  link_with: gfx_library,
+  dependencies: [vulkan_dep, render_dep],
+)
+test('Vulkan renderer creation options', api_options_tests)
+foreach scenario : ['uploads', 'present-modes', 'draws', 'legacy-redraw', 'extended-redraw',
                     'legacy-scale', 'extended-scale', 'stroke-damage',
                     'stroke-batches', 'stroke-clip', 'stroke-capacity',
                     'stroke-allocation-failure', 'provider-snapshot',

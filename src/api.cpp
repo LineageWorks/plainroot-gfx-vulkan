@@ -91,16 +91,13 @@ struct plainroot_gfx_vulkan_renderer {
   std::unique_ptr<plainroot::graphics::VulkanRenderer> implementation;
 };
 
-extern "C" {
+namespace {
 
-uint32_t plainroot_gfx_vulkan_abi_version(void) {
-  return PLAINROOT_GFX_VULKAN_ABI_VERSION;
-}
-
-plainroot_gfx_vulkan_renderer *plainroot_gfx_vulkan_renderer_create(
+plainroot_gfx_vulkan_renderer *create_renderer(
     const plainroot_gfx_vulkan_options_v1 *options,
     const plainroot_gfx_vulkan_surface_provider_v1 *surface_provider,
-    char *error_buffer, size_t error_buffer_size) {
+    bool prefer_low_latency_presentation, char *error_buffer,
+    size_t error_buffer_size) {
   std::string error;
   try {
     if (!valid_options(options, surface_provider, &error)) {
@@ -113,15 +110,57 @@ plainroot_gfx_vulkan_renderer *plainroot_gfx_vulkan_renderer_create(
       extensions.emplace_back(options->instance_extensions[index]);
     auto result = std::make_unique<plainroot_gfx_vulkan_renderer>();
     result->implementation = std::make_unique<plainroot::graphics::VulkanRenderer>(
-        *options, *surface_provider, std::move(extensions));
+        *options, *surface_provider, std::move(extensions),
+        prefer_low_latency_presentation);
     return result.release();
   } catch (const std::exception& exception) {
     write_error(error_buffer, error_buffer_size, exception.what());
     return nullptr;
   } catch (...) {
-    write_error(error_buffer, error_buffer_size, "unable to allocate Vulkan renderer");
+    write_error(error_buffer, error_buffer_size,
+                "unable to allocate Vulkan renderer");
     return nullptr;
   }
+}
+
+}  // namespace
+
+extern "C" {
+
+uint32_t plainroot_gfx_vulkan_abi_version(void) {
+  return PLAINROOT_GFX_VULKAN_ABI_VERSION;
+}
+
+plainroot_gfx_vulkan_renderer *plainroot_gfx_vulkan_renderer_create(
+    const plainroot_gfx_vulkan_options_v1 *options,
+    const plainroot_gfx_vulkan_surface_provider_v1 *surface_provider,
+    char *error_buffer, size_t error_buffer_size) {
+  return create_renderer(options, surface_provider, false, error_buffer,
+                         error_buffer_size);
+}
+
+plainroot_gfx_vulkan_renderer *plainroot_gfx_vulkan_renderer_create_v2(
+    const plainroot_gfx_vulkan_options_v2 *options,
+    const plainroot_gfx_vulkan_surface_provider_v1 *surface_provider,
+    char *error_buffer, size_t error_buffer_size) {
+  if (options == nullptr || options->struct_size < sizeof(*options)) {
+    write_error(error_buffer, error_buffer_size,
+                "version 2 renderer options are required");
+    return nullptr;
+  }
+  if (options->presentation_policy !=
+          PLAINROOT_GFX_VULKAN_PRESENTATION_POLICY_FIFO &&
+      options->presentation_policy !=
+          PLAINROOT_GFX_VULKAN_PRESENTATION_POLICY_LOW_LATENCY) {
+    write_error(error_buffer, error_buffer_size,
+                "renderer presentation policy is invalid");
+    return nullptr;
+  }
+  return create_renderer(
+      &options->base, surface_provider,
+      options->presentation_policy ==
+          PLAINROOT_GFX_VULKAN_PRESENTATION_POLICY_LOW_LATENCY,
+      error_buffer, error_buffer_size);
 }
 
 void plainroot_gfx_vulkan_renderer_destroy(plainroot_gfx_vulkan_renderer *renderer) {

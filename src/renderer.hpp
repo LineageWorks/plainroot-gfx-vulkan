@@ -66,7 +66,8 @@ class VulkanRenderer final {
  public:
   VulkanRenderer(const plainroot_gfx_vulkan_options_v1& options,
                  const plainroot_gfx_vulkan_surface_provider_v1& provider,
-                 std::vector<std::string> instance_extensions);
+                 std::vector<std::string> instance_extensions,
+                 bool prefer_low_latency_presentation = false);
   VulkanRenderer(const VulkanRenderer&) = delete;
   VulkanRenderer& operator=(const VulkanRenderer&) = delete;
   ~VulkanRenderer();
@@ -159,6 +160,7 @@ class VulkanRenderer final {
   std::vector<std::unique_ptr<UploadJob>> upload_jobs_;
   std::vector<std::string> font_paths_;
   std::vector<std::string> instance_extension_storage_;
+  bool prefer_low_latency_presentation_ = false;
   bool needs_recreate_ = false;
   mutable bool device_lost_ = false;
   bool reconcile_waiting_for_present_ = false;
