@@ -1629,7 +1629,7 @@ bool VulkanRenderer::initialize(std::string* error) {
   return initialize_prepared(error);
 }
 
-bool VulkanRenderer::prepare(std::string* error) {
+bool VulkanRenderer::initialize_instance(std::string* error) {
   if (ready_ || prepared_ || context_.instance() != VK_NULL_HANDLE) {
     if (error != nullptr) *error = "renderer is already initialized";
     return false;
@@ -1658,6 +1658,24 @@ bool VulkanRenderer::prepare(std::string* error) {
     shutdown();
     return false;
   }
+  return true;
+}
+
+bool VulkanRenderer::prepare_surfaces(std::string* error) {
+  if (ready_ || prepared_ || context_.instance() == VK_NULL_HANDLE) {
+    if (error != nullptr)
+      *error = "renderer instance must be initialized before preparing surfaces";
+    return false;
+  }
+  const auto run_phase = [](const char* name, const auto& operation) {
+    const auto started = std::chrono::steady_clock::now();
+    const bool success = operation();
+    trace_initialize_phase(name,
+        std::chrono::duration<double, std::milli>(
+            std::chrono::steady_clock::now() - started).count(),
+        success);
+    return success;
+  };
   if (!run_phase("snapshot-targets", [&] {
         return targets(&initialization_targets_, error);
       }) ||
@@ -1669,6 +1687,10 @@ bool VulkanRenderer::prepare(std::string* error) {
   }
   prepared_ = true;
   return true;
+}
+
+bool VulkanRenderer::prepare(std::string* error) {
+  return initialize_instance(error) && prepare_surfaces(error);
 }
 
 bool VulkanRenderer::initialize_prepared(std::string* error) {

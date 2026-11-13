@@ -191,6 +191,21 @@ PLAINROOT_GFX_VULKAN_API int plainroot_gfx_vulkan_renderer_initialize(
 PLAINROOT_GFX_VULKAN_API int plainroot_gfx_vulkan_renderer_prepare_v1(
     plainroot_gfx_vulkan_renderer *renderer, char *error_buffer,
     size_t error_buffer_size);
+/* Optional three-phase initialization for hosts that need Vulkan instance
+ * creation on a worker while keeping Wayland callbacks on the owner thread.
+ * Call initialize_instance on a worker, prepare_surfaces on the thread that
+ * owns the surface callbacks, then initialize_prepared on a worker. Calls for
+ * one renderer must be serialized; do not access or destroy it between
+ * phases. The existing prepare_v1 API remains the synchronous combination of
+ * the first two phases. */
+PLAINROOT_GFX_VULKAN_API int
+plainroot_gfx_vulkan_renderer_initialize_instance_v1(
+    plainroot_gfx_vulkan_renderer *renderer, char *error_buffer,
+    size_t error_buffer_size);
+PLAINROOT_GFX_VULKAN_API int
+plainroot_gfx_vulkan_renderer_prepare_surfaces_v1(
+    plainroot_gfx_vulkan_renderer *renderer, char *error_buffer,
+    size_t error_buffer_size);
 PLAINROOT_GFX_VULKAN_API int
 plainroot_gfx_vulkan_renderer_initialize_prepared_v1(
     plainroot_gfx_vulkan_renderer *renderer, char *error_buffer,

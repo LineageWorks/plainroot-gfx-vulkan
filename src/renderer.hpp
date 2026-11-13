@@ -73,6 +73,8 @@ class VulkanRenderer final {
   ~VulkanRenderer();
 
   bool initialize(std::string* error);
+  bool initialize_instance(std::string* error);
+  bool prepare_surfaces(std::string* error);
   bool prepare(std::string* error);
   bool initialize_prepared(std::string* error);
   bool update_audio_level(double level, std::string* error);

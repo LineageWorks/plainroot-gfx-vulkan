@@ -201,6 +201,40 @@ int plainroot_gfx_vulkan_renderer_prepare_v1(
   return result ? 1 : 0;
 }
 
+int plainroot_gfx_vulkan_renderer_initialize_instance_v1(
+    plainroot_gfx_vulkan_renderer *renderer, char *error_buffer,
+    size_t error_buffer_size) {
+  if (renderer == nullptr || renderer->implementation == nullptr) return 0;
+  std::string error;
+  bool result = false;
+  try {
+    result = renderer->implementation->initialize_instance(&error);
+  } catch (const std::exception& exception) {
+    error = exception.what();
+  } catch (...) {
+    error = "unexpected exception while initializing Vulkan instance";
+  }
+  if (!result) write_error(error_buffer, error_buffer_size, error);
+  return result ? 1 : 0;
+}
+
+int plainroot_gfx_vulkan_renderer_prepare_surfaces_v1(
+    plainroot_gfx_vulkan_renderer *renderer, char *error_buffer,
+    size_t error_buffer_size) {
+  if (renderer == nullptr || renderer->implementation == nullptr) return 0;
+  std::string error;
+  bool result = false;
+  try {
+    result = renderer->implementation->prepare_surfaces(&error);
+  } catch (const std::exception& exception) {
+    error = exception.what();
+  } catch (...) {
+    error = "unexpected exception while preparing renderer surfaces";
+  }
+  if (!result) write_error(error_buffer, error_buffer_size, error);
+  return result ? 1 : 0;
+}
+
 int plainroot_gfx_vulkan_renderer_initialize_prepared_v1(
     plainroot_gfx_vulkan_renderer *renderer, char *error_buffer,
     size_t error_buffer_size) {
