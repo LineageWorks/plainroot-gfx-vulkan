@@ -1568,9 +1568,11 @@ bool VulkanRenderer::destroy_image(plainroot_render_image_id image_id,
 
 void VulkanRenderer::shutdown() {
   ready_ = false;
+  prepared_ = false;
   if (context_.wait_idle() == VK_ERROR_DEVICE_LOST) device_lost_ = true;
   for (auto& output : outputs_) destroy_output_frame(*output);
   outputs_.clear();
+  initialization_targets_.clear();
   upload_jobs_.clear();
   runtime_images_.clear();
   retired_runtime_images_.clear();
@@ -1622,7 +1624,13 @@ bool VulkanRenderer::reject_device_lost(std::string* error) const {
 }
 
 bool VulkanRenderer::initialize(std::string* error) {
-  if (ready_ || context_.instance() != VK_NULL_HANDLE) {
+  if (!prepared_ && !prepare(error))
+    return false;
+  return initialize_prepared(error);
+}
+
+bool VulkanRenderer::prepare(std::string* error) {
+  if (ready_ || prepared_ || context_.instance() != VK_NULL_HANDLE) {
     if (error != nullptr) *error = "renderer is already initialized";
     return false;
   }
@@ -1646,11 +1654,43 @@ bool VulkanRenderer::initialize(std::string* error) {
   };
   if (!run_phase("create-instance", [&] {
         return context_.create_instance(extensions, error);
-      }) ||
-      !run_phase("create-surfaces", [&] { return create_surfaces(error); })) {
+      })) {
     shutdown();
     return false;
   }
+  if (!run_phase("snapshot-targets", [&] {
+        return targets(&initialization_targets_, error);
+      }) ||
+      !run_phase("create-surfaces", [&] {
+        return create_surfaces(initialization_targets_, error);
+      })) {
+    shutdown();
+    return false;
+  }
+  prepared_ = true;
+  return true;
+}
+
+bool VulkanRenderer::initialize_prepared(std::string* error) {
+  if (ready_ || !prepared_ || context_.instance() == VK_NULL_HANDLE) {
+    if (error != nullptr)
+      *error = "renderer must be prepared before device initialization";
+    return false;
+  }
+  device_lost_ = false;
+  needs_recreate_ = false;
+  reconcile_waiting_for_present_ = false;
+  deferred_recreate_ = false;
+
+  const auto run_phase = [](const char* name, const auto& operation) {
+    const auto started = std::chrono::steady_clock::now();
+    const bool success = operation();
+    trace_initialize_phase(name,
+        std::chrono::duration<double, std::milli>(
+            std::chrono::steady_clock::now() - started).count(),
+        success);
+    return success;
+  };
   std::vector<VkSurfaceKHR> presentation_surfaces;
   presentation_surfaces.reserve(outputs_.size());
   for (const auto& output : outputs_)
@@ -1903,6 +1943,11 @@ bool VulkanRenderer::targets(std::vector<RenderTarget>* result,
 bool VulkanRenderer::create_surfaces(std::string* error) {
   std::vector<RenderTarget> current_targets;
   if (!targets(&current_targets, error)) return false;
+  return create_surfaces(current_targets, error);
+}
+
+bool VulkanRenderer::create_surfaces(
+    const std::vector<RenderTarget>& current_targets, std::string* error) {
   for (const auto& target : current_targets) {
     if ((target.flags & (PLAINROOT_GFX_VULKAN_TARGET_CLOSED |
                          PLAINROOT_GFX_VULKAN_TARGET_CONFIGURED)) !=
@@ -1973,15 +2018,14 @@ void VulkanRenderer::update_text_atlas_descriptors(VkImageView view) {
 }
 
 bool VulkanRenderer::create_output_frames(std::string* error) {
-  std::vector<RenderTarget> current_targets;
-  if (!targets(&current_targets, error)) return false;
   for (auto& output : outputs_) {
     const auto target = std::find_if(
-        current_targets.begin(), current_targets.end(), [&](const auto& value) {
+        initialization_targets_.begin(), initialization_targets_.end(),
+        [&](const auto& value) {
           return value.target_id == output->global_name &&
                  value.user_tag == output->user_tag;
         });
-    if (target == current_targets.end() ||
+    if (target == initialization_targets_.end() ||
         !create_output_frame(*target, output->surface, error))
       return false;
   }

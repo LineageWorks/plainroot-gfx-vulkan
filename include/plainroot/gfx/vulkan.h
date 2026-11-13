@@ -183,10 +183,22 @@ PLAINROOT_GFX_VULKAN_API void plainroot_gfx_vulkan_renderer_destroy(
 PLAINROOT_GFX_VULKAN_API int plainroot_gfx_vulkan_renderer_initialize(
     plainroot_gfx_vulkan_renderer *renderer, char *error_buffer,
     size_t error_buffer_size);
+/* Split initialization for hosts whose surface callbacks have thread
+ * affinity. `prepare` creates the Vulkan instance, snapshots the targets, and
+ * calls `create_surface` on the calling thread. After it returns, the host
+ * may call `initialize_prepared` on a worker thread. Calls for one renderer
+ * must be serialized; do not access or destroy the renderer between phases. */
+PLAINROOT_GFX_VULKAN_API int plainroot_gfx_vulkan_renderer_prepare_v1(
+    plainroot_gfx_vulkan_renderer *renderer, char *error_buffer,
+    size_t error_buffer_size);
+PLAINROOT_GFX_VULKAN_API int
+plainroot_gfx_vulkan_renderer_initialize_prepared_v1(
+    plainroot_gfx_vulkan_renderer *renderer, char *error_buffer,
+    size_t error_buffer_size);
 PLAINROOT_GFX_VULKAN_API int plainroot_gfx_vulkan_renderer_set_audio_level(
     plainroot_gfx_vulkan_renderer *renderer, double level, char *error_buffer,
     size_t error_buffer_size);
-/* State-changing functions are serialized by the host on one thread. Commands
+/* State-changing functions are serialized by the host and must not overlap. Commands
  * and their text/spectrum data are copied during this call. user_tag remains
  * an opaque borrowed identity value and must remain stable while referenced. */
 PLAINROOT_GFX_VULKAN_API int plainroot_gfx_vulkan_renderer_set_commands(

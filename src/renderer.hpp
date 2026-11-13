@@ -73,6 +73,8 @@ class VulkanRenderer final {
   ~VulkanRenderer();
 
   bool initialize(std::string* error);
+  bool prepare(std::string* error);
+  bool initialize_prepared(std::string* error);
   bool update_audio_level(double level, std::string* error);
   bool update_commands(const plainroot_render_command_list* commands,
                        std::string* error);
@@ -121,6 +123,8 @@ class VulkanRenderer final {
   bool get_target(std::size_t index, RenderTarget* target) const;
   bool targets(std::vector<RenderTarget>* result, std::string* error) const;
   bool create_surfaces(std::string* error);
+  bool create_surfaces(const std::vector<RenderTarget>& targets,
+                       std::string* error);
   bool create_surface(const RenderTarget& target, std::string* error);
   bool create_output_frames(std::string* error);
   bool create_output_frame(const RenderTarget& target, VkSurfaceKHR surface,
@@ -160,7 +164,9 @@ class VulkanRenderer final {
   std::vector<std::unique_ptr<UploadJob>> upload_jobs_;
   std::vector<std::string> font_paths_;
   std::vector<std::string> instance_extension_storage_;
+  std::vector<RenderTarget> initialization_targets_;
   bool prefer_low_latency_presentation_ = false;
+  bool prepared_ = false;
   bool needs_recreate_ = false;
   mutable bool device_lost_ = false;
   bool reconcile_waiting_for_present_ = false;
