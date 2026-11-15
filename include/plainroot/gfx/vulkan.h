@@ -129,11 +129,12 @@ enum {
  * means at least one output accepted a presentation request; it does not
  * guarantee that the compositor has displayed it yet. RETRY_REQUIRED means
  * retained output content still needs rendering. RECREATE_REQUIRED means
- * reconcile before the next render attempt. TEMPORARILY_UNAVAILABLE means no
- * output is currently available; retained content remains available for a
- * later retry. A zero flags value means there was no dirty output to render.
- * The function return value still distinguishes fatal errors (zero) from a
- * completed, nonfatal attempt (nonzero). */
+ * reconcile before the next render attempt. TEMPORARILY_UNAVAILABLE means
+ * rendering cannot progress right now, for example because there is no
+ * available output, swapchain image, or completed resource upload. Retained
+ * content remains available for a later retry. A zero flags value means there
+ * was no dirty output to render. The function return value still distinguishes
+ * fatal errors (zero) from a completed, nonfatal attempt (nonzero). */
 typedef struct plainroot_gfx_vulkan_frame_result_v1 {
   uint32_t struct_size;
   uint32_t flags;
