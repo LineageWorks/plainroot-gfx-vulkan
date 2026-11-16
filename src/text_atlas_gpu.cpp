@@ -145,6 +145,7 @@ bool VulkanRenderer::upload_text_atlas_page(VkImage image,
                                             std::uint32_t page,
                                             bool* image_initialized,
                                             bool replacement,
+                                            text::TextAtlas::DirtyRegion region,
                                             std::string* error) {
   if (image == VK_NULL_HANDLE || image_initialized == nullptr ||
       page >= text_atlas_.page_count()) {
@@ -158,6 +159,13 @@ bool VulkanRenderer::upload_text_atlas_page(VkImage image,
     if (error != nullptr) *error = "text atlas page has an invalid pixel buffer";
     return false;
   }
+  const auto region_right = static_cast<std::uint64_t>(region.x) + region.width;
+  const auto region_bottom = static_cast<std::uint64_t>(region.y) + region.height;
+  if (region.empty() || region_right > text::TextAtlas::width ||
+      region_bottom > text::TextAtlas::height) {
+    if (error != nullptr) *error = "text atlas dirty region is out of range";
+    return false;
+  }
   auto upload = std::make_unique<UploadJob>();
   upload->device = context_.device();
   upload->pool = context_.command_pool();
@@ -165,8 +173,11 @@ bool VulkanRenderer::upload_text_atlas_page(VkImage image,
   upload->replacement_atlas_upload = replacement;
   upload->text_atlas_page = page;
   upload->text_atlas_revision = text_atlas_.page_revision(page);
+  const auto region_row_size =
+      static_cast<VkDeviceSize>(region.width) * sizeof(std::uint32_t);
+  const auto staging_size = region_row_size * region.height;
   VkBufferCreateInfo staging_info{VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO};
-  staging_info.size = page_size;
+  staging_info.size = staging_size;
   staging_info.usage = VK_BUFFER_USAGE_TRANSFER_SRC_BIT;
   staging_info.sharingMode = VK_SHARING_MODE_EXCLUSIVE;
   VkResult result = vkCreateBuffer(context_.device(), &staging_info, nullptr,
@@ -201,13 +212,23 @@ bool VulkanRenderer::upload_text_atlas_page(VkImage image,
     return false;
   }
   void* mapped = nullptr;
-  result = vkMapMemory(context_.device(), upload->staging_memory, 0, page_size,
+  result = vkMapMemory(context_.device(), upload->staging_memory, 0, staging_size,
                        0, &mapped);
   if (result != VK_SUCCESS) {
     fail(error, "vkMapMemory(text atlas)", result);
     return false;
   }
-  std::memcpy(mapped, pixels.data(), pixels.size());
+  auto* staging_pixels = static_cast<std::uint8_t*>(mapped);
+  for (std::uint32_t row = 0; row < region.height; ++row) {
+    const auto source_offset =
+        (static_cast<std::size_t>(region.y + row) * text::TextAtlas::width +
+         region.x) * sizeof(std::uint32_t);
+    const auto destination_offset =
+        static_cast<std::size_t>(row) * static_cast<std::size_t>(region_row_size);
+    std::memcpy(staging_pixels + destination_offset,
+                pixels.data() + source_offset,
+                static_cast<std::size_t>(region_row_size));
+  }
   vkUnmapMemory(context_.device(), upload->staging_memory);
 
   VkCommandBufferAllocateInfo allocation{VK_STRUCTURE_TYPE_COMMAND_BUFFER_ALLOCATE_INFO};
@@ -246,8 +267,10 @@ bool VulkanRenderer::upload_text_atlas_page(VkImage image,
   VkBufferImageCopy copy{};
   copy.imageSubresource.aspectMask = VK_IMAGE_ASPECT_COLOR_BIT;
   copy.imageSubresource.layerCount = 1;
-  copy.imageOffset = {0, static_cast<std::int32_t>(page * text::TextAtlas::height), 0};
-  copy.imageExtent = {text::TextAtlas::width, text::TextAtlas::height, 1};
+  copy.imageOffset = {
+      static_cast<std::int32_t>(region.x),
+      static_cast<std::int32_t>(page * text::TextAtlas::height + region.y), 0};
+  copy.imageExtent = {region.width, region.height, 1};
   vkCmdCopyBufferToImage(upload->command, upload->staging_buffer, image,
                          VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, &copy);
   VkImageMemoryBarrier to_shader = to_transfer;
@@ -298,6 +321,8 @@ bool VulkanRenderer::upload_text_atlas(std::string* error, bool* deferred) {
       if (text_atlas_.page_pixels(page).empty() ||
           !upload_text_atlas_page(pending_text_atlas_image_, page,
                                   &pending_text_atlas_initialized_, true,
+                                  {0, 0, text::TextAtlas::width,
+                                   text::TextAtlas::height},
                                   error))
         return false;
       pending_text_atlas_revisions_[page] = text_atlas_.page_revision(page);
@@ -385,6 +410,7 @@ bool VulkanRenderer::upload_text_atlas(std::string* error, bool* deferred) {
     }
     if (!upload_text_atlas_page(text_atlas_image_, page,
                                 &text_atlas_image_initialized_, false,
+                                text_atlas_.page_dirty_region(page),
                                 error))
       return false;
   }

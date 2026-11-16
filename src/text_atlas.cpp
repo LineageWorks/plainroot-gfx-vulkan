@@ -70,6 +70,7 @@ bool TextAtlas::configure(const std::vector<std::string>& font_paths,
   pages_.front().pack_row_height = 0;
   ++pages_.front().revision;
   pages_.front().dirty = true;
+  pages_.front().dirty_region = {0, 0, page_width_, page_height_};
   dirty_pages_.assign(1, 0);
   ++generation_;
 
@@ -118,9 +119,14 @@ std::uint64_t TextAtlas::page_revision(std::uint32_t page) const {
   return page < pages_.size() ? pages_[page].revision : 0;
 }
 
+TextAtlas::DirtyRegion TextAtlas::page_dirty_region(std::uint32_t page) const {
+  return page < pages_.size() ? pages_[page].dirty_region : DirtyRegion{};
+}
+
 void TextAtlas::mark_page_uploaded(std::uint32_t page) {
   if (page >= pages_.size() || !pages_[page].dirty) return;
   pages_[page].dirty = false;
+  pages_[page].dirty_region = {};
   const auto found = std::find(dirty_pages_.begin(), dirty_pages_.end(), page);
   if (found != dirty_pages_.end()) dirty_pages_.erase(found);
 }
@@ -132,7 +138,10 @@ void TextAtlas::mark_page_uploaded(std::uint32_t page,
 
 void TextAtlas::mark_all_pages_uploaded() {
   for (const auto page : dirty_pages_) {
-    if (page < pages_.size()) pages_[page].dirty = false;
+    if (page < pages_.size()) {
+      pages_[page].dirty = false;
+      pages_[page].dirty_region = {};
+    }
   }
   dirty_pages_.clear();
 }
@@ -150,10 +159,27 @@ bool TextAtlas::create_page() {
   return true;
 }
 
-void TextAtlas::mark_page_dirty(std::uint32_t page) {
-  if (page >= pages_.size() || pages_[page].dirty) return;
-  pages_[page].dirty = true;
-  dirty_pages_.push_back(page);
+void TextAtlas::mark_page_dirty(std::uint32_t page, std::uint32_t x,
+                                std::uint32_t y, std::uint32_t width,
+                                std::uint32_t height) {
+  if (page >= pages_.size() || width == 0 || height == 0) return;
+  auto& atlas_page = pages_[page];
+  if (!atlas_page.dirty) {
+    atlas_page.dirty = true;
+    atlas_page.dirty_region = {x, y, width, height};
+    dirty_pages_.push_back(page);
+    return;
+  }
+
+  auto& region = atlas_page.dirty_region;
+  const auto left = std::min(region.x, x);
+  const auto top = std::min(region.y, y);
+  const auto right = std::max(static_cast<std::uint64_t>(region.x) + region.width,
+                              static_cast<std::uint64_t>(x) + width);
+  const auto bottom = std::max(static_cast<std::uint64_t>(region.y) + region.height,
+                               static_cast<std::uint64_t>(y) + height);
+  region = {left, top, static_cast<std::uint32_t>(right - left),
+            static_cast<std::uint32_t>(bottom - top)};
 }
 
 bool TextAtlas::ensure_glyph(std::uint32_t size, std::uint32_t face_index,
@@ -282,7 +308,7 @@ bool TextAtlas::ensure_glyph(std::uint32_t size, std::uint32_t face_index,
   page->pack_y = pack_y;
   page->pack_row_height = std::max(pack_row_height, bitmap.rows);
   ++page->revision;
-  mark_page_dirty(page_index);
+  mark_page_dirty(page_index, pack_x, pack_y, bitmap.width, bitmap.rows);
   ++generation_;
   return true;
 }

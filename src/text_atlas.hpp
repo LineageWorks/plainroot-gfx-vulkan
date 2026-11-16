@@ -32,6 +32,15 @@ struct TextQuad {
 
 class TextAtlas final {
  public:
+  struct DirtyRegion {
+    std::uint32_t x = 0;
+    std::uint32_t y = 0;
+    std::uint32_t width = 0;
+    std::uint32_t height = 0;
+
+    bool empty() const { return width == 0 || height == 0; }
+  };
+
   static constexpr std::uint32_t width = 1024;
   static constexpr std::uint32_t height = 1024;
   static constexpr std::uint32_t max_page_count = 4;
@@ -56,6 +65,7 @@ class TextAtlas final {
   const std::vector<std::uint32_t>& dirty_pages() const {
     return dirty_pages_;
   }
+  DirtyRegion page_dirty_region(std::uint32_t page) const;
   const std::vector<std::uint8_t>& page_pixels(std::uint32_t page) const;
   std::uint64_t page_revision(std::uint32_t page) const;
   void mark_page_uploaded(std::uint32_t page);
@@ -82,13 +92,15 @@ class TextAtlas final {
     std::uint32_t pack_row_height = 0;
     std::uint64_t revision = 1;
     bool dirty = false;
+    DirtyRegion dirty_region{};
   };
 
   bool ensure_glyph(std::uint32_t size, std::uint32_t face_index,
                     std::uint32_t glyph_id,
                     Glyph* glyph);
   bool create_page();
-  void mark_page_dirty(std::uint32_t page);
+  void mark_page_dirty(std::uint32_t page, std::uint32_t x, std::uint32_t y,
+                       std::uint32_t width, std::uint32_t height);
   bool ensure_layout_font(const plainroot_render_text_font_v2& font,
                           std::uint32_t* face_index);
   void release_faces();

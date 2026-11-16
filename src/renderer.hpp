@@ -148,6 +148,7 @@ class VulkanRenderer final {
                                 VkImageView* view);
   bool upload_text_atlas_page(VkImage image, std::uint32_t page,
                               bool* image_initialized, bool replacement,
+                              text::TextAtlas::DirtyRegion region,
                               std::string* error);
   bool upload_text_atlas(std::string* error, bool* deferred);
   bool render_output(OutputFrame& output, std::string* error);
