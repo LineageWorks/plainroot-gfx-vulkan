@@ -98,7 +98,8 @@ namespace {
 
 enum class ProfileStage : std::size_t {
   preparation, fence_wait, render_preparation, acquire_image,
-  command_recording, queue_submit, present, present_call, count
+  command_recording, queue_submit, present, present_call,
+  completed_upload_collection, text_atlas_upload, count
 };
 
 bool profile_flag_enabled(const char* name) {
@@ -116,6 +117,9 @@ const char* profile_stage_name(ProfileStage stage) {
     case ProfileStage::queue_submit: return "queue_submit";
     case ProfileStage::present: return "present";
     case ProfileStage::present_call: return "present_call";
+    case ProfileStage::completed_upload_collection:
+      return "completed_upload_collection";
+    case ProfileStage::text_atlas_upload: return "text_atlas_upload";
     case ProfileStage::count: break;
   }
   return "unknown";
@@ -177,6 +181,8 @@ void record_profile(ProfileStage stage, double milliseconds) {
       "queue_n=%llu queue_avg_ms=%.3f queue_max_ms=%.3f "
       "present_n=%llu present_avg_ms=%.3f present_max_ms=%.3f "
       "present_call_n=%llu present_call_avg_ms=%.3f present_call_max_ms=%.3f "
+      "upload_collection_n=%llu upload_collection_avg_ms=%.3f upload_collection_max_ms=%.3f "
+      "atlas_upload_n=%llu atlas_upload_avg_ms=%.3f atlas_upload_max_ms=%.3f "
       "commands=%llu layers=%llu layer_bytes=%llu peak_layers=%llu peak_layer_bytes=%llu\n",
       elapsed,
       static_cast<unsigned long long>(metrics.counts[0]),
@@ -203,6 +209,12 @@ void record_profile(ProfileStage stage, double milliseconds) {
       static_cast<unsigned long long>(metrics.counts[7]),
       metrics.counts[7] ? metrics.milliseconds[7] / metrics.counts[7] : 0.0,
       metrics.maximum_ms[7],
+      static_cast<unsigned long long>(metrics.counts[8]),
+      metrics.counts[8] ? metrics.milliseconds[8] / metrics.counts[8] : 0.0,
+      metrics.maximum_ms[8],
+      static_cast<unsigned long long>(metrics.counts[9]),
+      metrics.counts[9] ? metrics.milliseconds[9] / metrics.counts[9] : 0.0,
+      metrics.maximum_ms[9],
       static_cast<unsigned long long>(metrics.command_count),
       static_cast<unsigned long long>(metrics.layer_count),
       static_cast<unsigned long long>(metrics.layer_bytes),
@@ -4360,7 +4372,11 @@ bool VulkanRenderer::render_frame(
                           PLAINROOT_GFX_VULKAN_FRAME_RESULT_RETRY_REQUIRED;
     return true;
   }
-  if (!collect_completed_uploads(error)) return false;
+  {
+    ProfileTimer upload_collection(
+        ProfileStage::completed_upload_collection);
+    if (!collect_completed_uploads(error)) return false;
+  }
   if (outputs_.empty()) {
     frame_result->flags =
         PLAINROOT_GFX_VULKAN_FRAME_RESULT_TEMPORARILY_UNAVAILABLE |
@@ -4368,7 +4384,10 @@ bool VulkanRenderer::render_frame(
     return true;
   }
   bool atlas_deferred = false;
-  if (!upload_text_atlas(error, &atlas_deferred)) return false;
+  {
+    ProfileTimer atlas_upload(ProfileStage::text_atlas_upload);
+    if (!upload_text_atlas(error, &atlas_deferred)) return false;
+  }
   if (atlas_deferred) {
     frame_result->flags =
         PLAINROOT_GFX_VULKAN_FRAME_RESULT_TEMPORARILY_UNAVAILABLE |
