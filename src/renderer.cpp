@@ -26,6 +26,14 @@ namespace {
 // Keep waits on the toolkit's event thread short. A timeout is a normal
 // scheduling outcome; the next event-loop iteration will retry the frame.
 constexpr std::uint64_t kGpuWaitTimeoutNs = 2'000'000;
+constexpr double kMaximumAudioBrightnessBoost = 0.25;
+
+double audio_brightness_boost(bool enabled, double audio_level,
+                              float audio_gain) {
+  if (!enabled) return 0.0;
+  return kMaximumAudioBrightnessBoost *
+         std::clamp(audio_level * audio_gain, 0.0, 1.0);
+}
 
 FrameAffineTransform compose_transform(const FrameAffineTransform& parent,
                                        const FrameAffineTransform& local) {
@@ -4067,10 +4075,9 @@ bool VulkanRenderer::render_output(OutputFrame& output, std::string* error) {
                               VK_PIPELINE_BIND_POINT_GRAPHICS,
                               output.pipeline_layout, 0, 1,
                               &output.descriptor_set, 0, nullptr);
-      const double level = output.audio_reactive
-                               ? std::clamp(audio_level_ * output.audio_gain, 0.0, 1.0)
-                               : 0.0;
-      output.scene_parameters[2] = static_cast<float>(1.0 + level);
+      const double boost = audio_brightness_boost(
+          output.audio_reactive, audio_level_, output.audio_gain);
+      output.scene_parameters[2] = static_cast<float>(1.0 + boost);
       vkCmdPushConstants(output.command_buffer, output.pipeline_layout,
                          VK_SHADER_STAGE_FRAGMENT_BIT, 0,
                          sizeof(output.scene_parameters),
@@ -4188,10 +4195,9 @@ bool VulkanRenderer::render_output(OutputFrame& output, std::string* error) {
                            output.images[image_index],
                            VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, &copy);
   } else {
-    const double level = output.audio_reactive
-                             ? std::clamp(audio_level_ * output.audio_gain, 0.0, 1.0)
-                             : 0.0;
-    const float brightness = static_cast<float>(1.0 + level);
+    const double boost = audio_brightness_boost(
+        output.audio_reactive, audio_level_, output.audio_gain);
+    const float brightness = static_cast<float>(1.0 + boost);
     const auto surface_color = tagged_target_clear_colors_.find(output.user_tag);
     const auto output_color = target_clear_colors_.find(output.global_name);
     const auto& base_color = surface_color != tagged_target_clear_colors_.end()
