@@ -1,14 +1,64 @@
 #include "vulkan_context.hpp"
 
+#include <vulkan/vulkan_wayland.h>
+
 #include <algorithm>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <map>
+#include <mutex>
 #include <vector>
 
 namespace plainroot::graphics {
 
 namespace {
+
+// Some NVIDIA Wayland drivers clear process-wide WSI state when any Wayland
+// instance is destroyed. Keep one instance alive across compatible renderers.
+// Surfaces, devices, and the resources attached to them remain renderer-owned.
+struct WaylandInstances {
+  struct Instance {
+    VkInstance handle = VK_NULL_HANDLE;
+    std::size_t users = 0;
+  };
+
+  std::mutex mutex;
+  std::map<std::vector<std::string>, Instance> by_extensions;
+} wayland_instances;
+
+VkResult retain_wayland_instance(const VkInstanceCreateInfo& info,
+                                 VkInstance* instance) {
+  std::vector<std::string> extensions(info.ppEnabledExtensionNames,
+      info.ppEnabledExtensionNames + info.enabledExtensionCount);
+  std::ranges::sort(extensions);
+
+  std::lock_guard lock(wayland_instances.mutex);
+  auto& instances = wayland_instances.by_extensions;
+  auto [entry, inserted] = instances.try_emplace(std::move(extensions));
+  if (inserted) {
+    const auto result = vkCreateInstance(&info, nullptr, &entry->second.handle);
+    if (result != VK_SUCCESS) {
+      instances.erase(entry);
+      return result;
+    }
+  }
+  ++entry->second.users;
+  *instance = entry->second.handle;
+  return VK_SUCCESS;
+}
+
+void release_wayland_instance(VkInstance instance) {
+  std::lock_guard lock(wayland_instances.mutex);
+  auto& instances = wayland_instances.by_extensions;
+  auto entry = std::ranges::find_if(instances, [instance](const auto& value) {
+    return value.second.handle == instance;
+  });
+  if (entry != instances.end() && --entry->second.users == 0) {
+    vkDestroyInstance(instance, nullptr);
+    instances.erase(entry);
+  }
+}
 
 const char* result_name(VkResult result) {
   switch (result) {
@@ -124,7 +174,10 @@ bool VulkanContext::create_instance(
   create_info.pApplicationInfo = &application;
   create_info.enabledExtensionCount = static_cast<std::uint32_t>(enabled_extensions.size());
   create_info.ppEnabledExtensionNames = enabled_extensions.data();
-  const VkResult result = vkCreateInstance(&create_info, nullptr, &instance_);
+  wayland_instance_shared_ = enabled(VK_KHR_WAYLAND_SURFACE_EXTENSION_NAME);
+  const VkResult result = wayland_instance_shared_
+      ? retain_wayland_instance(create_info, &instance_)
+      : vkCreateInstance(&create_info, nullptr, &instance_);
   if (result != VK_SUCCESS) set_error(error, "vkCreateInstance", result);
   return result == VK_SUCCESS;
 }
@@ -240,10 +293,16 @@ void VulkanContext::shutdown() {
       vkDestroyCommandPool(device_, command_pool_, nullptr);
     vkDestroyDevice(device_, nullptr);
   }
-  if (instance_ != VK_NULL_HANDLE) vkDestroyInstance(instance_, nullptr);
+  if (instance_ != VK_NULL_HANDLE) {
+    if (wayland_instance_shared_)
+      release_wayland_instance(instance_);
+    else
+      vkDestroyInstance(instance_, nullptr);
+  }
   command_pool_ = VK_NULL_HANDLE;
   device_ = VK_NULL_HANDLE;
   instance_ = VK_NULL_HANDLE;
+  wayland_instance_shared_ = false;
   physical_device_ = VK_NULL_HANDLE;
   queue_ = VK_NULL_HANDLE;
   queue_family_ = 0;

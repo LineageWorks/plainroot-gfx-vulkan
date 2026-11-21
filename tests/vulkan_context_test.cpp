@@ -1,5 +1,7 @@
 #include "vulkan_context.hpp"
 
+#include <vulkan/vulkan_wayland.h>
+
 #include <algorithm>
 #include <cassert>
 #include <cstring>
@@ -11,6 +13,9 @@ std::vector<std::string> available_extensions;
 std::vector<std::string> enabled_instance_extensions;
 std::vector<std::string> enabled_device_extensions;
 bool maintenance_feature = true;
+bool fail_instance_creation = false;
+uintptr_t next_instance = 1;
+std::vector<VkInstance> destroyed_instances;
 
 template <typename Handle> Handle handle() {
   return reinterpret_cast<Handle>(1);
@@ -40,12 +45,15 @@ VKAPI_ATTR VkResult VKAPI_CALL vkEnumerateInstanceExtensionProperties(
 }
 VKAPI_ATTR VkResult VKAPI_CALL vkCreateInstance(
     const VkInstanceCreateInfo* info, const VkAllocationCallbacks*, VkInstance* instance) {
+  if (fail_instance_creation) return VK_ERROR_INITIALIZATION_FAILED;
   enabled_instance_extensions.assign(info->ppEnabledExtensionNames,
       info->ppEnabledExtensionNames + info->enabledExtensionCount);
-  *instance = handle<VkInstance>();
+  *instance = reinterpret_cast<VkInstance>(next_instance++);
   return VK_SUCCESS;
 }
-VKAPI_ATTR void VKAPI_CALL vkDestroyInstance(VkInstance, const VkAllocationCallbacks*) {}
+VKAPI_ATTR void VKAPI_CALL vkDestroyInstance(VkInstance instance, const VkAllocationCallbacks*) {
+  destroyed_instances.push_back(instance);
+}
 VKAPI_ATTR VkResult VKAPI_CALL vkEnumeratePhysicalDevices(
     VkInstance, uint32_t* count, VkPhysicalDevice* devices) {
   *count = 1;
@@ -108,7 +116,7 @@ VKAPI_ATTR VkResult VKAPI_CALL vkDeviceWaitIdle(VkDevice) { return VK_SUCCESS; }
 VKAPI_ATTR void VKAPI_CALL vkDestroyDevice(VkDevice, const VkAllocationCallbacks*) {}
 } // extern "C"
 
-int main() {
+void check_optional_extensions() {
   const std::vector<std::string> optional = {
       VK_KHR_GET_PHYSICAL_DEVICE_PROPERTIES_2_EXTENSION_NAME,
       VK_KHR_GET_SURFACE_CAPABILITIES_2_EXTENSION_NAME,
@@ -138,4 +146,47 @@ int main() {
   assert(context.select_device({}, &error));
   assert(!context.has_present_fences());
   assert(context.create_device(&error));
+}
+
+void check_wayland_instance_lifetime() {
+  using plainroot::graphics::VulkanContext;
+  const auto *surface = VK_KHR_SURFACE_EXTENSION_NAME;
+  const auto *wayland = VK_KHR_WAYLAND_SURFACE_EXTENSION_NAME;
+  const auto *debug = VK_EXT_DEBUG_UTILS_EXTENSION_NAME;
+  destroyed_instances.clear();
+  std::string error;
+  VulkanContext bar;
+  VulkanContext popup;
+  VulkanContext other_extensions;
+
+  fail_instance_creation = true;
+  assert(!bar.create_instance({surface, wayland}, &error));
+  assert(bar.instance() == VK_NULL_HANDLE);
+  fail_instance_creation = false;
+  assert(bar.create_instance({surface, wayland}, &error));
+  const auto first = bar.instance();
+  assert(popup.create_instance({wayland, surface}, &error));
+  assert(popup.instance() == first);
+  assert(other_extensions.create_instance({surface, wayland, debug}, &error));
+  const auto different = other_extensions.instance();
+  assert(different != first);
+
+  popup.shutdown();
+  assert(destroyed_instances.empty());
+  assert(popup.create_instance({surface, wayland}, &error));
+  assert(popup.instance() == first);
+  bar.shutdown();
+  assert(destroyed_instances.empty());
+  popup.shutdown();
+  assert(destroyed_instances == std::vector{first});
+  other_extensions.shutdown();
+  assert((destroyed_instances == std::vector{first, different}));
+
+  assert(bar.create_instance({surface, wayland}, &error));
+  assert(bar.instance() != first);
+}
+
+int main() {
+  check_optional_extensions();
+  check_wayland_instance_lifetime();
 }

@@ -9,8 +9,8 @@
 
 namespace plainroot::graphics {
 
-// Owns the Vulkan instance, selected physical device, logical device, queue,
-// and command pool shared by the renderer's output targets and render passes.
+// Holds the Vulkan instance and owns the logical device, queue, and command
+// pool used by the renderer's output targets and passes.
 class VulkanContext final {
  public:
   VulkanContext() = default;
@@ -37,6 +37,7 @@ class VulkanContext final {
 
  private:
   VkInstance instance_ = VK_NULL_HANDLE;
+  bool wayland_instance_shared_ = false;
   VkPhysicalDevice physical_device_ = VK_NULL_HANDLE;
   VkDevice device_ = VK_NULL_HANDLE;
   VkQueue queue_ = VK_NULL_HANDLE;

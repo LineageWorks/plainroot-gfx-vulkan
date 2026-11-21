@@ -1,7 +1,7 @@
 project(
   'plainroot-gfx-vulkan',
   'cpp',
-  version: '0.5.0',
+  version: '0.5.1',
   license: 'LGPL-3.0-or-later',
   license_files: ['LICENSE', 'COPYING'],
   meson_version: '>= 1.3.0',
@@ -13,6 +13,7 @@ project(
 )
 
 vulkan_dep = dependency('vulkan', version: '>= 1.2')
+threads_dep = dependency('threads')
 render_dep = dependency('plainroot-render', version: '>= 0.8.0')
 core_dep = dependency('plainroot-core', version: '>= 0.3.0')
 freetype_dep = dependency('freetype2', version: '>= 2.10')
@@ -44,7 +45,7 @@ gfx_library = library(
     '-DPLAINROOT_GFX_VULKAN_SHADER_DIR="' + shader_install_dir + '"',
     '-fvisibility-inlines-hidden',
   ],
-  dependencies: [vulkan_dep, render_dep, core_dep, freetype_dep,
+  dependencies: [vulkan_dep, threads_dep, render_dep, core_dep, freetype_dep,
                  harfbuzz_dep, dl_dep],
   version: meson.project_version(),
   soversion: '0',
@@ -82,10 +83,10 @@ context_tests = executable(
   'plainroot-gfx-vulkan-context-tests',
   ['tests/vulkan_context_test.cpp', 'src/vulkan_context.cpp'],
   include_directories: include_directories('src'),
-  dependencies: vulkan_dep,
+  dependencies: [vulkan_dep, threads_dep],
   override_options: ['b_ndebug=false'],
 )
-test('Vulkan optional extension dependencies', context_tests)
+test('Vulkan instance lifetime and optional extension dependencies', context_tests)
 renderer_regression_tests = executable(
   'plainroot-gfx-vulkan-renderer-regression-tests',
   ['tests/renderer_regression_test.cpp', 'src/renderer.cpp',
@@ -93,7 +94,7 @@ renderer_regression_tests = executable(
    'src/vulkan_context.cpp', 'src/text_atlas.cpp'],
   include_directories: include_directories('src', 'include'),
   cpp_args: ['-DPLAINROOT_GFX_VULKAN_SHADER_DIR="unused-test-shaders"'],
-  dependencies: [vulkan_dep, render_dep, core_dep, freetype_dep,
+  dependencies: [vulkan_dep, threads_dep, render_dep, core_dep, freetype_dep,
                  harfbuzz_dep, dl_dep],
   override_options: ['b_ndebug=false'],
 )
@@ -118,7 +119,7 @@ renderer_pixel_cpp_args = [
   '-DPLAINROOT_GFX_VULKAN_SHADER_DIR="' + meson.current_build_dir() / 'shaders' + '"',
   '-DPLAINROOT_TEST_FONT_PATH="' + meson.current_source_dir() / 'tests/assets/coverage.bdf' + '"',
 ]
-renderer_pixel_dependencies = [vulkan_dep, render_dep, core_dep, freetype_dep,
+renderer_pixel_dependencies = [vulkan_dep, threads_dep, render_dep, core_dep, freetype_dep,
                                harfbuzz_dep, dl_dep]
 if graph_dep.found()
   renderer_pixel_cpp_args += ['-DPLAINROOT_GRAPH_PIXEL_TESTS']

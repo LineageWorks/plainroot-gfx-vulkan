@@ -17,6 +17,10 @@ status and write an error message when the supplied buffer is non-null. The
 renderer must be initialized before setting audio or scene commands and before
 rendering; after `shutdown()` it can be initialized again.
 
+Wayland renderers with the same enabled Vulkan instance extensions share an
+instance in the process. The instance stays alive until the last compatible
+renderer releases it. Each renderer keeps its own device and target resources.
+
 Target snapshots must contain unique `(target_id, user_tag)` pairs. Duplicate
 identities and failed enumeration are rejected before replacing current
 outputs. Initialization with no configured open targets reports a diagnostic.
