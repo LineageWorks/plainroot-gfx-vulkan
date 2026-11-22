@@ -106,7 +106,7 @@ api_options_tests = executable(
   dependencies: [vulkan_dep, render_dep],
 )
 test('Vulkan renderer creation options', api_options_tests)
-foreach scenario : ['uploads', 'present-modes', 'draws', 'legacy-redraw', 'extended-redraw',
+foreach scenario : ['uploads', 'idle-image', 'present-modes', 'draws', 'legacy-redraw', 'extended-redraw',
                     'legacy-scale', 'extended-scale', 'stroke-damage',
                     'stroke-batches', 'stroke-clip', 'stroke-capacity',
                     'stroke-allocation-failure', 'provider-snapshot',

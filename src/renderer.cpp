@@ -1579,9 +1579,22 @@ bool VulkanRenderer::destroy_image(plainroot_render_image_id image_id,
       }
     }
   }
-  retired_runtime_images_.reserve(retired_runtime_images_.size() + 1);
+  if (!collect_completed_uploads(error)) return false;
+  std::string frame_error;
+  const bool frames_complete = output_frames_complete(&frame_error);
+  if (!frame_error.empty()) {
+    if (error) *error = std::move(frame_error);
+    return false;
+  }
   const auto found = runtime_images_.find(image_id);
-  retired_runtime_images_.push_back(std::move(found->second));
+  const bool upload_pending = std::ranges::any_of(upload_jobs_, [&](const auto& upload) {
+    return upload->runtime_image == found->second->image;
+  });
+  // A quiet surface may not submit another frame to collect retired textures.
+  if (!frames_complete || upload_pending) {
+    retired_runtime_images_.reserve(retired_runtime_images_.size() + 1);
+    retired_runtime_images_.push_back(std::move(found->second));
+  }
   runtime_images_.erase(found);
   return true;
 }

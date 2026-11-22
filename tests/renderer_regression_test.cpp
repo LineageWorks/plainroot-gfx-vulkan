@@ -229,6 +229,25 @@ struct RendererRegressionTest {
     }
     assert(destroyed_images == std::vector{handle<VkImage>(11)});
   }
+  static void destroy_idle_image() {
+    auto instance = renderer();
+    auto& target = output(*instance);
+    target.in_flight = handle<VkFence>(21);
+    target.submission_pending = true;
+    fences[target.in_flight] = VK_SUCCESS;
+    auto image = std::make_unique<VulkanRenderer::RuntimeImage>();
+    image->image = handle<VkImage>(22);
+    instance->runtime_images_.emplace(1, std::move(image));
+    auto upload = std::make_unique<VulkanRenderer::UploadJob>();
+    upload->runtime_image = handle<VkImage>(22);
+    upload->completion = handle<VkFence>(23);
+    fences[upload->completion] = VK_SUCCESS;
+    instance->upload_jobs_.push_back(std::move(upload));
+    std::string error;
+    assert(instance->destroy_image(1, &error));
+    assert(destroyed_images == std::vector{handle<VkImage>(22)});
+    assert(instance->retired_runtime_images_.empty());
+  }
   static void submission(bool v2, bool scale_change, bool stroke_damage) {
     auto instance = renderer();
     auto& out = output(*instance);
@@ -417,6 +436,7 @@ int main(int argc, char** argv) {
   if (name == "uploads") Test::lifetime(false);
   else if (name == "present-modes") Test::present_modes();
   else if (name == "draws") Test::lifetime(true);
+  else if (name == "idle-image") Test::destroy_idle_image();
   else if (name == "legacy-redraw") Test::submission(false, false, false);
   else if (name == "extended-redraw") Test::submission(true, false, false);
   else if (name == "legacy-scale") Test::submission(false, true, false);
