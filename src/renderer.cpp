@@ -1099,7 +1099,7 @@ bool VulkanRenderer::submit_frame_v2(const plainroot_gfx_vulkan_frame_v2& frame,
         scaled.base.spectrum = scaled_polygon.data();
       }
       std::vector<double> scaled_polyline;
-      if (source.base.type == PLAINROOT_RENDER_COMMAND_POLYLINE) {
+      if (source.base.type == PLAINROOT_RENDER_COMMAND_POLYLINE && frame.scale != 1.0F) {
         scaled_polyline.assign(source.base.spectrum,
                                source.base.spectrum + source.base.spectrum_count);
         for (std::size_t point = 0; point < source.base.bar_count; ++point) {
@@ -1153,7 +1153,11 @@ bool VulkanRenderer::submit_frame_v2(const plainroot_gfx_vulkan_frame_v2& frame,
       } else if (source.base.type == PLAINROOT_RENDER_COMMAND_CONVEX_POLYGON) {
         prepared.owned_spectrum = scaled_polygon;
       } else if (source.base.type == PLAINROOT_RENDER_COMMAND_POLYLINE) {
-        prepared.owned_spectrum = std::move(scaled_polyline);
+        if (scaled_polyline.empty())
+          prepared.owned_spectrum.assign(source.base.spectrum,
+                                         source.base.spectrum + source.base.spectrum_count);
+        else
+          prepared.owned_spectrum = std::move(scaled_polyline);
       } else if (source.base.type == PLAINROOT_RENDER_COMMAND_PATH_FILL ||
                  source.base.type == PLAINROOT_RENDER_COMMAND_PATH_STROKE) {
         prepared.owned_spectrum = scaled_path;
@@ -3719,35 +3723,29 @@ bool VulkanRenderer::render_output(OutputFrame& output, std::string* error) {
             command.x + static_cast<float>(prepared.owned_spectrum[offset]),
             command.y + static_cast<float>(prepared.owned_spectrum[offset + 1])};
       };
+      const auto segment_normal = [](const std::array<float, 2>& start,
+                                     const std::array<float, 2>& end) {
+        const float dx = end[0] - start[0];
+        const float dy = end[1] - start[1];
+        const float length = std::max(0.001F, std::hypot(dx, dy));
+        return std::array<float, 2>{-dy / length, dx / length};
+      };
+      auto point = point_xy(0);
+      auto next = point_xy(1);
+      auto outgoing = segment_normal(point, next);
+      auto incoming = outgoing;
       for (std::size_t index = 0; index < point_count; ++index) {
-        const auto point = point_xy(index);
         std::array<float, 2> offset_normal{};
         if (index == 0 || index + 1 == point_count) {
-          const auto other = point_xy(index == 0 ? 1 : index - 1);
-          const float dx = index == 0 ? other[0] - point[0] : point[0] - other[0];
-          const float dy = index == 0 ? other[1] - point[1] : point[1] - other[1];
-          const float length = std::max(0.001F, std::hypot(dx, dy));
-          offset_normal = {-dy / length * half_width,
-                           dx / length * half_width};
+          offset_normal = {incoming[0] * half_width, incoming[1] * half_width};
         } else {
-          const auto previous = point_xy(index - 1);
-          const auto next = point_xy(index + 1);
-          const float dx0 = point[0] - previous[0];
-          const float dy0 = point[1] - previous[1];
-          const float dx1 = next[0] - point[0];
-          const float dy1 = next[1] - point[1];
-          const float length0 = std::max(0.001F, std::hypot(dx0, dy0));
-          const float length1 = std::max(0.001F, std::hypot(dx1, dy1));
-          const float n0x = -dy0 / length0;
-          const float n0y = dx0 / length0;
-          const float n1x = -dy1 / length1;
-          const float n1y = dx1 / length1;
-          float mx = n0x + n1x;
-          float my = n0y + n1y;
+          float mx = incoming[0] + outgoing[0];
+          float my = incoming[1] + outgoing[1];
           const float miter_length = std::max(0.001F, std::hypot(mx, my));
           mx /= miter_length;
           my /= miter_length;
-          const float denominator = std::max(0.25F, std::abs(mx * n1x + my * n1y));
+          const float denominator = std::max(
+              0.25F, std::abs(mx * outgoing[0] + my * outgoing[1]));
           const float miter = std::min(half_width / denominator,
                                        half_width * 4.0F);
           offset_normal = {mx * miter, my * miter};
@@ -3767,6 +3765,12 @@ bool VulkanRenderer::render_output(OutputFrame& output, std::string* error) {
             vertex.color[component] = static_cast<float>(
                 prepared.owned_spectrum[color_offset + component]);
           polyline_vertices.push_back(vertex);
+        }
+        point = next;
+        incoming = outgoing;
+        if (index + 2 < point_count) {
+          next = point_xy(index + 2);
+          outgoing = segment_normal(point, next);
         }
       }
       const auto vertex_count = polyline_vertices.size() - first_vertex;
