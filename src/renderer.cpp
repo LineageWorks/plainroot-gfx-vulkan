@@ -1120,7 +1120,11 @@ bool VulkanRenderer::submit_frame_v2(const plainroot_gfx_vulkan_frame_v2& frame,
         }
         scaled.base.spectrum = scaled_path.data();
       }
-      if (!plainroot_render_command_v2_validate(&scaled)) {
+      // Unscaled, unscoped polyline geometry is unchanged from list emission,
+      // which has already validated the owned payload.
+      const bool unchanged_polyline = source.base.type == PLAINROOT_RENDER_COMMAND_POLYLINE &&
+          frame.scale == 1.0F && presentation_layers.empty() && transform_stack.empty();
+      if (!unchanged_polyline && !plainroot_render_command_v2_validate(&scaled)) {
         if (error != nullptr) *error = "scaled frame command is outside supported coordinate limits";
         return false;
       }
@@ -3741,7 +3745,8 @@ bool VulkanRenderer::render_output(OutputFrame& output, std::string* error) {
         } else {
           float mx = incoming[0] + outgoing[0];
           float my = incoming[1] + outgoing[1];
-          const float miter_length = std::max(0.001F, std::hypot(mx, my));
+          // The two unit normals bound both components to [-2, 2].
+          const float miter_length = std::max(0.001F, std::sqrt(mx * mx + my * my));
           mx /= miter_length;
           my /= miter_length;
           const float denominator = std::max(
