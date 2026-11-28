@@ -70,6 +70,7 @@ text_tests = executable(
   ['tests/text_test.cpp', 'src/text_atlas.cpp'],
   include_directories: include_directories('src'),
   dependencies: [freetype_dep, harfbuzz_dep, render_dep, core_dep],
+  build_by_default: get_option('build_tests'),
 )
 test('Vulkan text atlas allocation', text_tests)
 path_tessellation_tests = executable(
@@ -77,6 +78,7 @@ path_tessellation_tests = executable(
   ['tests/path_tessellator_test.cpp', 'src/path_tessellator.cpp'],
   include_directories: include_directories('src', 'include'),
   dependencies: render_dep,
+  build_by_default: get_option('build_tests'),
 )
 test('Vulkan path tessellation geometry', path_tessellation_tests)
 context_tests = executable(
@@ -85,6 +87,7 @@ context_tests = executable(
   include_directories: include_directories('src'),
   dependencies: [vulkan_dep, threads_dep],
   override_options: ['b_ndebug=false'],
+  build_by_default: get_option('build_tests'),
 )
 test('Vulkan instance lifetime and optional extension dependencies', context_tests)
 renderer_regression_tests = executable(
@@ -97,6 +100,7 @@ renderer_regression_tests = executable(
   dependencies: [vulkan_dep, threads_dep, render_dep, core_dep, freetype_dep,
                  harfbuzz_dep, dl_dep],
   override_options: ['b_ndebug=false'],
+  build_by_default: get_option('build_tests'),
 )
 api_options_tests = executable(
   'plainroot-gfx-vulkan-api-options-tests',
@@ -104,6 +108,7 @@ api_options_tests = executable(
   include_directories: include_directories('include'),
   link_with: gfx_library,
   dependencies: [vulkan_dep, render_dep],
+  build_by_default: get_option('build_tests'),
 )
 test('Vulkan renderer creation options', api_options_tests)
 foreach scenario : ['uploads', 'idle-image', 'present-modes', 'draws', 'legacy-redraw', 'extended-redraw',
@@ -134,6 +139,7 @@ renderer_pixel_tests = executable(
   include_directories: include_directories('src', 'include'),
   cpp_args: renderer_pixel_cpp_args,
   dependencies: renderer_pixel_dependencies,
+  build_by_default: get_option('build_tests'),
 )
 foreach scenario : ['strokes', 'blending', 'glyphs', 'arcs', 'waves', 'layers',
                     'paths', 'transforms', 'host-text']
@@ -161,6 +167,7 @@ polygon_mesh_tests = executable(
   'plainroot-gfx-vulkan-polygon-mesh-tests',
   'tests/polygon_mesh_test.cpp',
   include_directories: include_directories('src'),
+  build_by_default: get_option('build_tests'),
 )
 test('Vulkan convex polygon triangulation', polygon_mesh_tests)
 solid_shape_tests = executable(
@@ -168,6 +175,7 @@ solid_shape_tests = executable(
   'tests/solid_shape_test.cpp',
   include_directories: include_directories('src'),
   dependencies: render_dep,
+  build_by_default: get_option('build_tests'),
 )
 test('Vulkan solid shape push constants', solid_shape_tests)
 shape_frame_tests = executable(
@@ -175,6 +183,7 @@ shape_frame_tests = executable(
   'tests/shape_frame_test.cpp',
   include_directories: include_directories('src', 'include'),
   dependencies: [render_dep, vulkan_dep],
+  build_by_default: get_option('build_tests'),
 )
 shape_variations = [
   'rectangle', 'rounded rectangle', 'ellipse',
@@ -211,6 +220,7 @@ if add_languages('c', native: false, required: false) and wayland_client_dep.fou
     include_directories: include_directories('include'),
     dependencies: [render_dep, vulkan_dep, wayland_client_dep],
     link_with: gfx_library,
+    build_by_default: get_option('build_tests'),
   )
   test(
     'Vulkan shape frame rendering',
