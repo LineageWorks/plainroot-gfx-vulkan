@@ -5,9 +5,11 @@
 #include <iterator>
 #include <string>
 
-int main() {
+int main(int argc, char** argv) {
+  assert(argc == 2);
+  const std::vector<std::string> font_paths{argv[1]};
   plainroot::text::TextAtlas dirty_atlas;
-  assert(dirty_atlas.available());
+  assert(dirty_atlas.configure(font_paths, nullptr));
   auto dirty_region = dirty_atlas.page_dirty_region(0);
   assert(dirty_region.x == 0 && dirty_region.y == 0);
   assert(dirty_region.width == plainroot::text::TextAtlas::width);
@@ -19,8 +21,8 @@ int main() {
 
   plainroot::render::Command dirty_command{};
   dirty_command.type = PLAINROOT_RENDER_COMMAND_TEXT;
-  dirty_command.text = "A";
-  dirty_command.font_size = 24.0F;
+  dirty_command.text = "I";
+  dirty_command.font_size = 8.0F;
   std::vector<plainroot::text::TextQuad> dirty_quads;
   assert(dirty_atlas.layout(dirty_command, &dirty_quads));
   assert(!dirty_quads.empty());
@@ -32,7 +34,7 @@ int main() {
              plainroot::text::TextAtlas::height);
   const auto first_glyph_revision = dirty_atlas.page_revision(0);
 
-  dirty_command.text = "B";
+  dirty_command.text = "J";
   assert(dirty_atlas.layout(dirty_command, &dirty_quads));
   const auto coalesced_region = dirty_atlas.page_dirty_region(0);
   assert(coalesced_region.x <= first_glyph_region.x);
@@ -53,11 +55,11 @@ int main() {
   assert(dirty_atlas.page_dirty_region(0).empty());
 
   plainroot::text::TextAtlas atlas;
-  assert(atlas.available());
+  assert(atlas.configure(font_paths, nullptr));
   plainroot::render::Command command{};
   command.type = PLAINROOT_RENDER_COMMAND_TEXT;
-  command.text = "PlainrootDE UI";
-  command.font_size = 24.0F;
+  command.text = "IJK";
+  command.font_size = 8.0F;
   std::fill(std::begin(command.color), std::end(command.color), 1.0F);
   command.x = 8.0F;
   command.y = 8.0F;
@@ -71,7 +73,7 @@ int main() {
   assert(atlas.layout(command, &second));
   assert(second.size() == first.size());
   assert(atlas.generation() == populated_generation);
-  command.text = "Agyp";
+  command.text = "IJ";
   command.y = 24.0F;
   std::vector<plainroot::text::TextQuad> descender_quads;
   assert(atlas.layout(command, &descender_quads));
@@ -81,15 +83,19 @@ int main() {
     assert(quad.y + quad.height > command.y - command.font_size);
   }
 
-  plainroot::text::TextAtlas bounded_atlas(48, 48, 2);
-  assert(bounded_atlas.available());
-  command.font_size = 24.0F;
+  assert(std::any_of(descender_quads.begin(), descender_quads.end(),
+                     [&](const auto& quad) { return quad.y + quad.height > command.y; }));
+
+  // Each page holds one 3x5 fixture glyph and its atlas padding.
+  plainroot::text::TextAtlas bounded_atlas(5, 7, 2);
+  assert(bounded_atlas.configure(font_paths, nullptr));
+  command.font_size = 8.0F;
   std::vector<plainroot::text::TextQuad> original_glyph;
   std::string retained_character;
   std::string exhausted_character;
   bool saw_second_page = false;
   bool rejected_at_capacity = false;
-  for (char character = '!'; character <= '~'; ++character) {
+  for (char character : std::string{"IJK"}) {
     const std::string glyph_text(1, character);
     command.text = glyph_text.c_str();
     std::vector<plainroot::text::TextQuad> glyph_quads;

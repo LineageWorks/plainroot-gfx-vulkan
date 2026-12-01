@@ -72,7 +72,7 @@ text_tests = executable(
   dependencies: [freetype_dep, harfbuzz_dep, render_dep, core_dep],
   build_by_default: get_option('build_tests'),
 )
-test('Vulkan text atlas allocation', text_tests)
+test('Vulkan text atlas allocation', text_tests, args: files('tests/assets/coverage.bdf'))
 path_tessellation_tests = executable(
   'plainroot-gfx-vulkan-path-tessellation-tests',
   ['tests/path_tessellator_test.cpp', 'src/path_tessellator.cpp'],
