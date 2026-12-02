@@ -71,6 +71,13 @@ class TextAtlas final {
   void mark_page_uploaded(std::uint32_t page);
   void mark_page_uploaded(std::uint32_t page, std::uint64_t revision);
   void mark_all_pages_uploaded();
+  // Protect quads retained by existing scenes and all quads prepared from
+  // this point until the next preparation begins.
+  void begin_preparation(std::uint32_t retained_pages) {
+    retained_pages_ = retained_pages;
+    prepared_pages_ = 0;
+  }
+  std::uint32_t prepared_pages() const { return prepared_pages_; }
 
  private:
   struct Glyph {
@@ -91,6 +98,7 @@ class TextAtlas final {
     std::uint32_t pack_y = 1;
     std::uint32_t pack_row_height = 0;
     std::uint64_t revision = 1;
+    std::uint64_t last_use = 0;
     bool dirty = false;
     DirtyRegion dirty_region{};
   };
@@ -99,6 +107,8 @@ class TextAtlas final {
                     std::uint32_t glyph_id,
                     Glyph* glyph);
   bool create_page();
+  bool reclaim_page();
+  void use_page(std::uint32_t page);
   void mark_page_dirty(std::uint32_t page, std::uint32_t x, std::uint32_t y,
                        std::uint32_t width, std::uint32_t height);
   bool ensure_layout_font(const plainroot_render_text_font_v2& font,
@@ -119,6 +129,10 @@ class TextAtlas final {
   std::unordered_map<std::uint64_t, Glyph> glyphs_;
   std::vector<Page> pages_;
   std::vector<std::uint32_t> dirty_pages_;
+  std::uint32_t packing_page_ = 0;
+  std::uint32_t retained_pages_ = 0;
+  std::uint32_t prepared_pages_ = 0;
+  std::uint64_t use_sequence_ = 0;
   std::uint64_t generation_ = 1;
 };
 

@@ -112,6 +112,7 @@ struct VulkanRenderer::OutputFrame {
   bool has_frame_submission = false;
   float content_scale = 1.0F;
   std::vector<PreparedCommand> submitted_commands;
+  std::uint32_t submitted_text_pages = 0;
   bool submitted_clear_valid = false;
   std::array<float, 4> submitted_clear_color{0.0F, 0.0F, 0.0F, 1.0F};
   DamageRegion initial_damage{};

@@ -639,6 +639,14 @@ bool VulkanRenderer::update_audio_level(double level, std::string* error) {
   return true;
 }
 
+void VulkanRenderer::begin_text_preparation() {
+  auto retained_pages = scene_text_pages_;
+  for (const auto& output : outputs_)
+    if (output->has_frame_submission)
+      retained_pages |= output->submitted_text_pages;
+  text_atlas_.begin_preparation(retained_pages);
+}
+
 bool VulkanRenderer::update_commands(
     const plainroot_render_command_list* commands, std::string* error) {
   if (reject_device_lost(error)) return false;
@@ -677,6 +685,7 @@ bool VulkanRenderer::update_commands(
   }
   const size_t copied_count =
       plainroot_render_command_list_count(replacement);
+  begin_text_preparation();
   for (size_t index = 0; index < copied_count; ++index) {
     plainroot_render_command_v1 command{};
     command.struct_size = sizeof(command);
@@ -743,6 +752,7 @@ bool VulkanRenderer::update_commands(
   plainroot_render_command_list_destroy(scene_command_snapshot_);
   scene_command_snapshot_ = replacement;
   scene_commands_.swap(prepared_commands);
+  scene_text_pages_ = text_atlas_.prepared_pages();
   target_clear_colors_.swap(output_colors);
   tagged_target_clear_colors_.swap(surface_colors);
   scene_clear_color_valid_ = clear_color_valid;
@@ -774,6 +784,7 @@ bool VulkanRenderer::submit_frame(const plainroot_gfx_vulkan_frame_v1& frame,
   bool clear_valid = false;
   std::array<float, 4> clear_color{0.0F, 0.0F, 0.0F, 1.0F};
   const auto count = plainroot_render_command_list_count(frame.commands);
+  begin_text_preparation();
   try {
     replacement.reserve(count);
     for (size_t index = 0; index < count; ++index) {
@@ -869,6 +880,7 @@ bool VulkanRenderer::submit_frame(const plainroot_gfx_vulkan_frame_v1& frame,
   if (!output.dirty || output.content_scale != frame.scale)
     mark_full_damage(output);
   output.submitted_commands.swap(replacement);
+  output.submitted_text_pages = text_atlas_.prepared_pages();
   output.content_scale = frame.scale;
   output.submitted_clear_valid = clear_valid;
   output.submitted_clear_color = clear_color;
@@ -914,6 +926,7 @@ bool VulkanRenderer::submit_frame_v2(const plainroot_gfx_vulkan_frame_v2& frame,
     float clip_width = 0.0F;
     float clip_height = 0.0F;
   };
+  begin_text_preparation();
   std::vector<PresentationLayer> presentation_layers;
   presentation_layers.reserve(16);
   std::vector<FrameAffineTransform> transform_stack;
@@ -1245,6 +1258,7 @@ bool VulkanRenderer::submit_frame_v2(const plainroot_gfx_vulkan_frame_v2& frame,
   if (!output.dirty || output.content_scale != frame.scale)
     mark_full_damage(output);
   output.submitted_commands.swap(replacement);
+  output.submitted_text_pages = text_atlas_.prepared_pages();
   output.content_scale = frame.scale;
   output.submitted_clear_valid = clear_valid;
   output.submitted_clear_color = clear_color;
@@ -1636,6 +1650,7 @@ void VulkanRenderer::shutdown() {
   text_atlas_gpu_pages_ = 0;
   text_atlas_image_initialized_ = false;
   scene_commands_.clear();
+  scene_text_pages_ = 0;
   scene_clear_color_valid_ = false;
   target_clear_colors_.clear();
   tagged_target_clear_colors_.clear();
@@ -1849,6 +1864,7 @@ bool VulkanRenderer::reconcile(std::string* error) {
     bool clear_valid = false;
     std::array<float, 4> clear_color{};
     std::vector<PreparedCommand> commands;
+    std::uint32_t text_pages = 0;
   };
   std::vector<RetainedFrame> retained_frames;
   if (force_recreate) {
@@ -1870,6 +1886,7 @@ bool VulkanRenderer::reconcile(std::string* error) {
         retained.clear_valid = output->submitted_clear_valid;
         retained.clear_color = output->submitted_clear_color;
         retained.commands = std::move(output->submitted_commands);
+        retained.text_pages = output->submitted_text_pages;
         retained_frames.push_back(std::move(retained));
       }
       destroy_output_frame(*output);
@@ -1938,6 +1955,7 @@ bool VulkanRenderer::reconcile(std::string* error) {
       if (retained != retained_frames.end()) {
         auto& output = *outputs_.back();
         output.submitted_commands = std::move(retained->commands);
+        output.submitted_text_pages = retained->text_pages;
         for (auto& command : output.submitted_commands) {
           command.command.text = command.owned_text.empty()
                                      ? nullptr : command.owned_text.c_str();

@@ -139,6 +139,7 @@ class VulkanRenderer final {
   bool ensure_stroke_vertex_buffer(OutputFrame& output, VkDeviceSize required,
                                     std::string* error);
   bool create_text_resources(OutputFrame& output, std::string* error);
+  void begin_text_preparation();
   bool create_text_atlas(std::string* error);
   bool create_text_atlas_image(std::uint32_t page_count, VkImage* image,
                                VkDeviceMemory* memory, VkImageView* view,
@@ -182,6 +183,7 @@ class VulkanRenderer final {
   std::map<std::uint64_t, std::array<float, 4>> target_clear_colors_;
   std::map<void*, std::array<float, 4>> tagged_target_clear_colors_;
   std::vector<PreparedCommand> scene_commands_;
+  std::uint32_t scene_text_pages_ = 0;
   plainroot_render_command_list* scene_command_snapshot_ = nullptr;
   text::TextAtlas text_atlas_;
   VkImage text_atlas_image_ = VK_NULL_HANDLE;

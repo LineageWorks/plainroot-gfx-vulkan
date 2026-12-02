@@ -69,6 +69,9 @@ API:
 - `plainroot-render/text.h` provides reusable CPU shaping, metrics, positioned
   glyphs, UTF-8 clusters, and exact font bytes. The extended text-layout
   command rasterizes those glyph IDs into the Vulkan atlas without reshaping.
+  At the four-page limit, the atlas can reuse a page referenced by neither
+  retained commands nor the frame being prepared. Glyphs referenced by either
+  remain available until command replacement.
   Paragraph bidi, fallback, wrapping, and caret navigation remain UI policy.
 - Command colors are finite normalized RGBA, with blending behavior owned by
   this Vulkan implementation. Runtime images use straight-alpha RGBA8. A

@@ -131,5 +131,21 @@ int main(int argc, char** argv) {
   assert(!bounded_atlas.layout(command, &rejected_quads));
   assert(rejected_quads.empty());
   assert(bounded_atlas.generation() == generation_after_rejection);
+
+  // An older page can be reused once the submitted commands that referenced
+  // it have been replaced. A pending upload must not clear the new revision.
+  const auto kept_page = retained_glyph.front().atlas_page;
+  const auto reused_page = 1u - kept_page;
+  const auto old_revision = bounded_atlas.page_revision(reused_page);
+  const auto old_pixels = bounded_atlas.page_pixels(kept_page);
+  bounded_atlas.begin_preparation(1u << kept_page);
+  assert(bounded_atlas.layout(command, &rejected_quads));
+  assert(rejected_quads.size() == 1);
+  assert(rejected_quads.front().atlas_page == reused_page);
+  assert(bounded_atlas.page_count() == 2);
+  assert(bounded_atlas.page_pixels(kept_page) == old_pixels);
+  bounded_atlas.mark_page_uploaded(reused_page, old_revision);
+  const auto recycled_region = bounded_atlas.page_dirty_region(reused_page);
+  assert(recycled_region.width == 5 && recycled_region.height == 7);
   return 0;
 }
