@@ -22,6 +22,9 @@ unsigned acquisition_count = 0;
 unsigned submission_count = 0;
 unsigned queue_idle_count = 0;
 VkResult first_submission_result = VK_SUCCESS;
+VkResult acquisition_result = VK_SUCCESS;
+VkResult presentation_result = VK_SUCCESS;
+enum class SurfaceLoss { none, acquire, present };
 std::vector<VkBuffer> destroyed_buffers;
 std::vector<plainroot::graphics::StrokeVertex> allocated_vertices;
 
@@ -34,6 +37,7 @@ void reset_recording() {
   acquisition_count = 0;
   submission_count = queue_idle_count = 0;
   first_submission_result = VK_SUCCESS;
+  acquisition_result = presentation_result = VK_SUCCESS;
   destroyed_buffers.clear();
 }
 } // namespace
@@ -56,7 +60,7 @@ VKAPI_ATTR VkResult VKAPI_CALL vkAcquireNextImageKHR(VkDevice, VkSwapchainKHR, u
     VkSemaphore, VkFence, uint32_t* index) {
   ++acquisition_count;
   *index = 0;
-  return VK_SUCCESS;
+  return acquisition_result;
 }
 VKAPI_ATTR VkResult VKAPI_CALL vkResetCommandBuffer(VkCommandBuffer, VkCommandBufferResetFlags) {
   return VK_SUCCESS;
@@ -72,7 +76,9 @@ VKAPI_ATTR VkResult VKAPI_CALL vkQueueSubmit(VkQueue, uint32_t, const VkSubmitIn
   return result;
 }
 VKAPI_ATTR VkResult VKAPI_CALL vkQueueWaitIdle(VkQueue) { ++queue_idle_count; return VK_SUCCESS; }
-VKAPI_ATTR VkResult VKAPI_CALL vkQueuePresentKHR(VkQueue, const VkPresentInfoKHR*) { return VK_SUCCESS; }
+VKAPI_ATTR VkResult VKAPI_CALL vkQueuePresentKHR(VkQueue, const VkPresentInfoKHR*) {
+  return presentation_result;
+}
 VKAPI_ATTR void VKAPI_CALL vkCmdBindPipeline(VkCommandBuffer, VkPipelineBindPoint, VkPipeline pipeline) {
   bound_pipeline = pipeline;
 }
@@ -313,7 +319,8 @@ struct RendererRegressionTest {
     return prepared;
   }
   static void recording(bool capacity, bool clipping, bool fail_mapping = false,
-                         VkResult submit_failure = VK_SUCCESS) {
+                         VkResult submit_failure = VK_SUCCESS,
+                         SurfaceLoss surface_loss = SurfaceLoss::none) {
     reset_recording();
     auto instance = renderer();
     auto& out = output(*instance);
@@ -379,6 +386,18 @@ struct RendererRegressionTest {
         assert(instance->render_output(out, &error));
         assert(out.submission_pending);
       }
+      return;
+    }
+    if (surface_loss != SurfaceLoss::none) {
+      if (surface_loss == SurfaceLoss::acquire)
+        acquisition_result = VK_ERROR_SURFACE_LOST_KHR;
+      else
+        presentation_result = VK_ERROR_SURFACE_LOST_KHR;
+      assert(instance->render_output(out, &error));
+      assert(instance->needs_recreate() && !out.frame_presented);
+      assert(error.empty() && !instance->device_lost());
+      assert(acquisition_count == 1);
+      assert(submission_count == (surface_loss == SurfaceLoss::acquire ? 0 : 1));
       return;
     }
     assert(instance->render_output(out, &error));
@@ -449,5 +468,9 @@ int main(int argc, char** argv) {
   else if (name == "provider-snapshot") Test::provider_snapshot();
   else if (name == "submit-failure") Test::recording(false, false, false, VK_ERROR_OUT_OF_HOST_MEMORY);
   else if (name == "device-loss") Test::recording(false, false, false, VK_ERROR_DEVICE_LOST);
+  else if (name == "surface-loss") {
+    Test::recording(false, false, false, VK_SUCCESS, SurfaceLoss::acquire);
+    Test::recording(false, false, false, VK_SUCCESS, SurfaceLoss::present);
+  }
   else assert(false);
 }

@@ -115,7 +115,7 @@ foreach scenario : ['uploads', 'idle-image', 'present-modes', 'draws', 'legacy-r
                     'legacy-scale', 'extended-scale', 'stroke-damage',
                     'stroke-batches', 'stroke-clip', 'stroke-capacity',
                     'stroke-allocation-failure', 'provider-snapshot',
-                    'submit-failure', 'device-loss']
+                    'submit-failure', 'device-loss', 'surface-loss']
   test('Vulkan renderer regression - ' + scenario, renderer_regression_tests,
        args: [scenario])
 endforeach

@@ -17,6 +17,21 @@ status and write an error message when the supplied buffer is non-null. The
 renderer must be initialized before setting audio or scene commands and before
 rendering; after `shutdown()` it can be initialized again.
 
+If image acquisition or presentation reports surface loss, the detailed
+frame result requests reconciliation and a retry. Before reconciling an
+unusable native window, the host should withdraw the old target or supply a
+replacement target and generation. Keep native handles alive until the
+renderer has retired the old surface.
+
+An opt-in integration check exercises a real native disconnect with two
+disposable headless Weston sessions. Build the Wayland test executable, make
+the build's dependent libraries available, and run
+`bash tests/run-native-disconnect.sh BUILD_DIR`. The check presents before
+disconnect, waits for the WSI to reject the old surface, and presents on the
+replacement connection with the same renderer. The Vulkan regression suite
+also covers the explicit `VK_ERROR_SURFACE_LOST_KHR` acquisition and present
+results.
+
 Wayland renderers with the same enabled Vulkan instance extensions share an
 instance in the process. The instance stays alive until the last compatible
 renderer releases it. Each renderer keeps its own device and target resources.

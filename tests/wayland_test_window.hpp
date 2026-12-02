@@ -40,13 +40,19 @@ struct WaylandWindow {
     configured = false;
   }
 
-  ~WaylandWindow() {
+  void disconnect() {
     destroy_window();
     if (wm_base != nullptr) xdg_wm_base_destroy(wm_base);
     if (compositor != nullptr) wl_compositor_destroy(compositor);
     if (registry != nullptr) wl_registry_destroy(registry);
     if (display != nullptr) wl_display_disconnect(display);
+    wm_base = nullptr;
+    compositor = nullptr;
+    registry = nullptr;
+    display = nullptr;
   }
+
+  ~WaylandWindow() { disconnect(); }
 
   bool initialize() {
     display = wl_display_connect(nullptr);

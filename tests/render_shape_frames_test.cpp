@@ -8,9 +8,11 @@
 #include <chrono>
 #include <cstdio>
 #include <cstdlib>
+#include <filesystem>
 #include <memory>
 #include <stdexcept>
 #include <string_view>
+#include <thread>
 
 namespace {
 using plainroot::graphics::test::WaylandWindow;
@@ -86,12 +88,15 @@ struct Fixture {
     return true;
   }
 
-  void reconcile() {
+  void reconcile(bool display_available = true) {
     const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(5);
     do {
       require(plainroot_gfx_vulkan_renderer_reconcile(renderer.get(), error.data(), error.size()), error.data());
       if (!plainroot_gfx_vulkan_renderer_needs_recreate(renderer.get())) return;
-      require(window.pump(2), "Wayland dispatch failed during reconciliation");
+      if (display_available)
+        require(window.pump(2), "Wayland dispatch failed during reconciliation");
+      else
+        std::this_thread::sleep_for(std::chrono::milliseconds(2));
     } while (std::chrono::steady_clock::now() < deadline);
     throw std::runtime_error("reconciliation deadline exceeded");
   }
@@ -184,6 +189,45 @@ struct Fixture {
     }
     std::printf("Presented after 12 resizes and 3 native surface replacements\n");
   }
+
+  void native_disconnect(const char* replacement_socket, const char* ready_path) {
+    present(0);
+    std::puts("SURFACE_PRESENTED_BEFORE_LOSS");
+    std::fflush(stdout);
+    const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(12);
+    while (!std::filesystem::exists(ready_path)) {
+      require(std::chrono::steady_clock::now() < deadline, "compositor restart deadline exceeded");
+      std::this_thread::sleep_for(std::chrono::milliseconds(20));
+    }
+    require(wl_display_roundtrip(window.display) < 0 && wl_display_get_error(window.display),
+            "expected the original compositor connection to be lost");
+    bool needs_replacement = false;
+    for (int attempt = 1; attempt <= 12 && !needs_replacement; ++attempt) {
+      require(plainroot_gfx_vulkan_renderer_set_audio_level(
+          renderer.get(), attempt / 20.0, error.data(), error.size()), error.data());
+      const auto result = render_once();
+      needs_replacement = result.flags & PLAINROOT_GFX_VULKAN_FRAME_RESULT_RECREATE_REQUIRED;
+      if (needs_replacement)
+        require((result.flags & PLAINROOT_GFX_VULKAN_FRAME_RESULT_RETRY_REQUIRED) &&
+                    !(result.flags & PLAINROOT_GFX_VULKAN_FRAME_RESULT_PRESENTED),
+                "surface loss must request a retry without claiming presentation");
+    }
+    require(needs_replacement, "Vulkan did not reject the lost native surface");
+    std::puts("VULKAN_REQUESTED_RECONCILIATION");
+    target.available = false;
+    reconcile(false);
+    window.disconnect();
+    require(setenv("WAYLAND_DISPLAY", replacement_socket, 1) == 0,
+            "unable to select the replacement compositor");
+    require(window.initialize(), "unable to create the replacement native surface");
+    target.width = window.width;
+    target.height = window.height;
+    target.available = true;
+    ++target.generation;
+    reconcile();
+    present(1, true);
+    std::puts("SURFACE_PRESENTED_AFTER_REPLACEMENT");
+  }
 };
 } // namespace
 
@@ -192,6 +236,8 @@ int main(int argc, char** argv) {
     Fixture test;
     if (!test.initialize()) return 77;
     if (argc == 2 && std::string_view(argv[1]) == "lifecycle") test.lifecycle();
+    else if (argc == 4 && std::string_view(argv[1]) == "native-disconnect")
+      test.native_disconnect(argv[2], argv[3]);
     else for (std::size_t i = 0; i < plainroot::graphics::test::kShapeVariationCount; ++i)
       test.present(i);
     return 0;

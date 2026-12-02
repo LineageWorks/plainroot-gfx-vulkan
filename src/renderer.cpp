@@ -313,10 +313,16 @@ const char* result_name(VkResult result) {
     case VK_ERROR_EXTENSION_NOT_PRESENT: return "extension not present";
     case VK_ERROR_FEATURE_NOT_PRESENT: return "feature not present";
     case VK_ERROR_DEVICE_LOST: return "device lost";
+    case VK_ERROR_SURFACE_LOST_KHR: return "surface lost";
     case VK_ERROR_OUT_OF_DATE_KHR: return "out of date";
     case VK_SUBOPTIMAL_KHR: return "suboptimal";
     default: return "unknown Vulkan error";
   }
+}
+
+bool surface_needs_reconciliation(VkResult result) {
+  return result == VK_ERROR_OUT_OF_DATE_KHR ||
+         result == VK_ERROR_SURFACE_LOST_KHR;
 }
 
 VkSurfaceFormatKHR choose_format(const std::vector<VkSurfaceFormatKHR>& formats) {
@@ -3393,7 +3399,7 @@ bool VulkanRenderer::render_output(OutputFrame& output, std::string* error) {
                                  &image_index);
   acquire_image.finish();
   if (result == VK_TIMEOUT) return true;
-  if (result == VK_ERROR_OUT_OF_DATE_KHR) {
+  if (surface_needs_reconciliation(result)) {
     needs_recreate_ = true;
     return true;
   }
@@ -4201,15 +4207,15 @@ bool VulkanRenderer::render_output(OutputFrame& output, std::string* error) {
     record_profile(ProfileStage::present,
         std::chrono::duration<double, std::milli>(
             std::chrono::steady_clock::now() - queue_started).count());
-    if (result != VK_SUCCESS && result != VK_SUBOPTIMAL_KHR &&
-        result != VK_ERROR_OUT_OF_DATE_KHR) {
+    const bool stale_surface = surface_needs_reconciliation(result);
+    if (result != VK_SUCCESS && result != VK_SUBOPTIMAL_KHR && !stale_surface) {
       fail(error, "vkQueuePresentKHR", result);
       needs_recreate_ = true;
       return false;
     }
-    if (result == VK_SUBOPTIMAL_KHR || result == VK_ERROR_OUT_OF_DATE_KHR)
+    if (result == VK_SUBOPTIMAL_KHR || stale_surface)
       needs_recreate_ = true;
-    output.frame_presented = result != VK_ERROR_OUT_OF_DATE_KHR;
+    output.frame_presented = !stale_surface;
     return true;
   }
   VkImageMemoryBarrier to_transfer{VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER};
@@ -4305,15 +4311,15 @@ bool VulkanRenderer::render_output(OutputFrame& output, std::string* error) {
   record_profile(ProfileStage::present,
       std::chrono::duration<double, std::milli>(
           std::chrono::steady_clock::now() - queue_started).count());
-  if (result != VK_SUCCESS && result != VK_SUBOPTIMAL_KHR &&
-      result != VK_ERROR_OUT_OF_DATE_KHR) {
+  const bool stale_surface = surface_needs_reconciliation(result);
+  if (result != VK_SUCCESS && result != VK_SUBOPTIMAL_KHR && !stale_surface) {
     fail(error, "vkQueuePresentKHR", result);
     needs_recreate_ = true;
     return false;
   }
-  if (result == VK_SUBOPTIMAL_KHR || result == VK_ERROR_OUT_OF_DATE_KHR)
+  if (result == VK_SUBOPTIMAL_KHR || stale_surface)
     needs_recreate_ = true;
-  output.frame_presented = result != VK_ERROR_OUT_OF_DATE_KHR;
+  output.frame_presented = !stale_surface;
   return true;
 }
 
