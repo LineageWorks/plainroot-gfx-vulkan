@@ -24,9 +24,11 @@ replacement target and generation. Keep native handles alive until the
 renderer has retired the old surface.
 
 An opt-in integration check exercises a real native disconnect with two
-disposable headless Weston sessions. Build the Wayland test executable, make
-the build's dependent libraries available, and run
-`bash tests/run-native-disconnect.sh BUILD_DIR`. The check presents before
+disposable headless compositor sessions. Build the Wayland test executable,
+make its dependent libraries available, and run
+`bash tests/run-native-disconnect.sh BUILD_DIR` for Weston or pass `labwc`
+as the second argument. Set `PLAINROOT_GFX_VULKAN_SHADER_DIR` to use the
+staged shaders when qualifying an installed SDK. The check presents before
 disconnect, waits for the WSI to reject the old surface, and presents on the
 replacement connection with the same renderer. The Vulkan regression suite
 also covers the explicit `VK_ERROR_SURFACE_LOST_KHR` acquisition and present

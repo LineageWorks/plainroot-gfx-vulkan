@@ -1,8 +1,17 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-if [[ $# -ne 1 ]]; then
-  printf 'Usage: %s MESON_BUILD_DIR\n' "${0##*/}" >&2
+if [[ $# -lt 1 || $# -gt 2 ]]; then
+  printf 'Usage: %s MESON_BUILD_DIR [weston|labwc]\n' "${0##*/}" >&2
+  exit 2
+fi
+compositor=${2:-weston}
+case "$compositor" in
+  weston|labwc) ;;
+  *) printf 'Unsupported compositor: %s\n' "$compositor" >&2; exit 2 ;;
+esac
+if ! command -v "$compositor" >/dev/null; then
+  printf 'Compositor is missing from PATH: %s\n' "$compositor" >&2
   exit 2
 fi
 build_dir="$(realpath "$1")"
@@ -10,36 +19,48 @@ probe="$build_dir/plainroot-gfx-vulkan-shape-render-tests"
 test -x "$probe"
 
 run_dir="$(mktemp -d "${TMPDIR:-/tmp}/pr-vulkan-wsi.XXXXXXXX")"
-printf 'Vulkan and Weston logs are in %s\n' "$run_dir"
+printf 'Vulkan and %s logs are in %s\n' "$compositor" "$run_dir"
+mkdir -p "$run_dir"/{config,data,cache,state}
 export XDG_RUNTIME_DIR="$run_dir"
-export PLAINROOT_GFX_VULKAN_SHADER_DIR="$build_dir/shaders"
+export XDG_CONFIG_HOME="$run_dir/config" XDG_DATA_HOME="$run_dir/data"
+export XDG_CACHE_HOME="$run_dir/cache" XDG_STATE_HOME="$run_dir/state"
+export PLAINROOT_GFX_VULKAN_SHADER_DIR="${PLAINROOT_GFX_VULKAN_SHADER_DIR:-$build_dir/shaders}"
+unset WAYLAND_DISPLAY WAYLAND_SOCKET DISPLAY HYPRLAND_INSTANCE_SIGNATURE
 initial_pid= replacement_pid= probe_pid=
 cleanup() {
+  local pid
   for pid in "$probe_pid" "$initial_pid" "$replacement_pid"; do
-    if [[ -n "$pid" ]]; then kill "$pid" 2>/dev/null || true; fi
+    if [[ -n "$pid" ]]; then
+      kill "$pid" 2>/dev/null || true
+      wait "$pid" 2>/dev/null || true
+    fi
   done
 }
 trap cleanup EXIT
 
 start_compositor() {
-  weston --backend=headless --renderer=gl --shell=kiosk --fake-seat \
-    --width=800 --height=600 --socket="$1" --idle-time=0 --no-config \
-    --log="$run_dir/$1.log" &
-  compositor_pid=$!
+  local socket=$1 pid_var=$2
+  if [[ "$compositor" == weston ]]; then
+    weston --backend=headless --renderer=gl --shell=kiosk --fake-seat \
+      --width=800 --height=600 --socket="$socket" --idle-time=0 --no-config \
+      --log="$run_dir/$socket.log" &
+  else
+    WLR_BACKENDS=headless WLR_HEADLESS_OUTPUTS=1 WLR_RENDERER="${WLR_RENDERER:-gles2}" \
+      labwc -C "$XDG_CONFIG_HOME" -d >"$run_dir/$socket.log" 2>&1 &
+  fi
+  printf -v "$pid_var" '%s' "$!"
   for _ in {1..100}; do
-    if [[ -S "$run_dir/$1" ]]; then return; fi
-    kill -0 "$compositor_pid" 2>/dev/null || break
+    if [[ -S "$run_dir/$socket" ]]; then return; fi
+    kill -0 "${!pid_var}" 2>/dev/null || break
     sleep 0.08
   done
-  cat "$run_dir/$1.log" >&2
+  cat "$run_dir/$socket.log" >&2
   return 1
 }
-start_compositor initial
-initial_pid=$compositor_pid
-start_compositor replacement
-replacement_pid=$compositor_pid
+start_compositor wayland-0 initial_pid
+start_compositor wayland-1 replacement_pid
 
-WAYLAND_DISPLAY=initial timeout 35s "$probe" native-disconnect replacement "$run_dir/ready" \
+WAYLAND_DISPLAY=wayland-0 timeout 35s "$probe" native-disconnect wayland-1 "$run_dir/ready" \
   > "$run_dir/probe.log" 2>&1 &
 probe_pid=$!
 for _ in {1..140}; do
