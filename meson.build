@@ -142,7 +142,7 @@ renderer_pixel_tests = executable(
   build_by_default: get_option('build_tests'),
 )
 foreach scenario : ['strokes', 'blending', 'glyphs', 'arcs', 'waves', 'layers',
-                    'paths', 'transforms', 'host-text']
+                    'paths', 'transforms', 'host-text', 'solid-audio']
   test('Vulkan pixels - ' + scenario, renderer_pixel_tests, args: [scenario],
        suite: 'pixels', timeout: 30,
        env: ['PLAINROOT_GFX_VULKAN_SHADER_DIR=' +

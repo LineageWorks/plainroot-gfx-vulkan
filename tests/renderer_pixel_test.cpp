@@ -417,6 +417,25 @@ struct RendererPixelTest {
       }
     }
   }
+
+  void solid_audio_brightness() {
+    auto& output = *renderer.outputs_.front();
+    output.transparent_target = false;
+    output.clear_color = {0.9F, 0.4F, 0.2F, 1.0F};
+    output.audio_gain = 2.0F;
+    require(renderer.update_audio_level(0.75, &error), error);
+    render({});
+    expect(64, 64, {230, 102, 51, 255});
+
+    output.audio_reactive = true;
+    require(renderer.update_audio_level(0.6, &error), error);
+    render({});
+    expect(64, 64, {255, 128, 64, 255});
+
+    require(renderer.update_audio_level(0.0, &error), error);
+    render({});
+    expect(64, 64, {230, 102, 51, 255});
+  }
 };
 } // namespace plainroot::graphics
 
@@ -1114,6 +1133,7 @@ int main(int argc, char** argv) {
     else if (scenario == "paths") paths(test);
     else if (scenario == "transforms") transforms(test);
     else if (scenario == "host-text") host_text_layout_transform(test);
+    else if (scenario == "solid-audio") test.solid_audio_brightness();
 #ifdef PLAINROOT_GRAPH_PIXEL_TESTS
     else if (scenario == "graph-scene") graph_scene(test);
 #endif

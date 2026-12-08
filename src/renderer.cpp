@@ -35,6 +35,13 @@ double audio_brightness_boost(bool enabled, double audio_level,
          std::clamp(audio_level * audio_gain, 0.0, 1.0);
 }
 
+std::array<float, 4> apply_background_brightness(std::array<float, 4> color,
+                                                  float brightness) {
+  for (std::size_t channel = 0; channel < 3; ++channel)
+    color[channel] = std::min(color[channel] * brightness, 1.0F);
+  return color;
+}
+
 FrameAffineTransform compose_transform(const FrameAffineTransform& parent,
                                        const FrameAffineTransform& local) {
   return {
@@ -4153,7 +4160,11 @@ bool VulkanRenderer::render_output(OutputFrame& output, std::string* error) {
         base_rect[13] = 1.0F;
         base_rect[14] = 1.0F;
         base_rect[15] = 1.0F;
-        std::copy(base_color->begin(), base_color->end(), base_rect + 16);
+        const double boost = audio_brightness_boost(
+            output.audio_reactive, audio_level_, output.audio_gain);
+        const auto color = apply_background_brightness(
+            *base_color, static_cast<float>(1.0 + boost));
+        std::copy(color.begin(), color.end(), base_rect + 16);
         for (std::size_t stop = 1; stop < 4; ++stop)
           std::copy(base_rect + 16, base_rect + 20,
                     base_rect + 16 + stop * 4);
@@ -4252,11 +4263,9 @@ bool VulkanRenderer::render_output(OutputFrame& output, std::string* error) {
                                        ? output_color->second
                                        : scene_clear_color_valid_ ? scene_clear_color_
                                                               : output.clear_color;
+    const auto adjusted = apply_background_brightness(base_color, brightness);
     const VkClearColorValue color = {{
-        std::min(base_color[0] * brightness, 1.0F),
-        std::min(base_color[1] * brightness, 1.0F),
-        std::min(base_color[2] * brightness, 1.0F),
-        base_color[3]}};
+        adjusted[0], adjusted[1], adjusted[2], adjusted[3]}};
     const VkImageSubresourceRange range = {
         VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1};
     vkCmdClearColorImage(output.command_buffer, output.images[image_index],
