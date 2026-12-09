@@ -1,3 +1,14 @@
+/**
+ * @file
+ * @brief Vulkan devices, surface providers, swapchains, textures, and submission of Render commands.
+ *
+ * The host supplies native surfaces and retains window ownership.
+ * Successfully created Vulkan surfaces transfer to the renderer. Reconcile
+ * after target changes, keeping native handles alive until their surfaces
+ * retire. Frame coordinates are logical units and the content scale converts
+ * them to pixels.
+ */
+
 #ifndef PLAINROOT_GFX_VULKAN_H
 #define PLAINROOT_GFX_VULKAN_H
 
@@ -44,14 +55,14 @@ typedef struct plainroot_gfx_vulkan_target_v1 {
   uint64_t generation;
 } plainroot_gfx_vulkan_target_v1;
 
-/* Count and enumeration form one snapshot with unique (target_id, user_tag)
+/** Count and enumeration form one snapshot with unique (target_id, user_tag)
  * pairs. Return nonzero on success; failed queries or duplicate identities
  * abort reconciliation and leave the current targets intact. */
 typedef int (*plainroot_gfx_vulkan_target_count_fn)(void *user_data,
                                                   size_t *count);
 typedef int (*plainroot_gfx_vulkan_get_target_fn)(
     void *user_data, size_t index, plainroot_gfx_vulkan_target_v1 *target);
-/* The renderer takes ownership of a non-null surface returned on success. */
+/** The renderer takes ownership of a non-null surface returned on success. */
 typedef int (*plainroot_gfx_vulkan_create_surface_fn)(
     void *user_data, VkInstance instance,
     const plainroot_gfx_vulkan_target_v1 *target, VkSurfaceKHR *surface);
@@ -81,7 +92,7 @@ typedef struct plainroot_gfx_vulkan_image_v1 {
   size_t byte_count;
 } plainroot_gfx_vulkan_image_v1;
 
-/* Tightly packed or row-strided straight-alpha RGBA8 input. Pixel bytes are
+/** Tightly packed or row-strided straight-alpha RGBA8 input. Pixel bytes are
  * copied synchronously; the GPU upload is queued and ordered before later
  * frame submissions. A zero row_stride means width * 4; otherwise it must be
  * at least width * 4. byte_count covers through the final row's pixels. */
@@ -94,7 +105,7 @@ typedef struct plainroot_gfx_vulkan_image_data_v1 {
   size_t byte_count;
 } plainroot_gfx_vulkan_image_data_v1;
 
-/* A target-local frame. Coordinates in commands are logical units with a
+/** A target-local frame. Coordinates in commands are logical units with a
  * top-left origin and positive Y downward. `scale` converts logical units to
  * physical pixels; target width/height remain physical. The target is
  * identified by the target_id/user_tag pair used by the surface provider. */
@@ -107,7 +118,7 @@ typedef struct plainroot_gfx_vulkan_frame_v1 {
   const plainroot_render_command_list *commands;
 } plainroot_gfx_vulkan_frame_v1;
 
-/* Same target and logical-coordinate contract as frame_v1, with v2 image and
+/** Same target and logical-coordinate contract as frame_v1, with v2 image and
  * immutable text-layout commands from plainroot-render. */
 typedef struct plainroot_gfx_vulkan_frame_v2 {
   uint32_t struct_size;
@@ -125,7 +136,7 @@ enum {
   PLAINROOT_GFX_VULKAN_FRAME_RESULT_TEMPORARILY_UNAVAILABLE = 1u << 3,
 };
 
-/* Result of one nonfatal render attempt. Flags may be combined. PRESENTED
+/** Result of one nonfatal render attempt. Flags may be combined. PRESENTED
  * means at least one output accepted a presentation request; it does not
  * guarantee that the compositor has displayed it yet. RETRY_REQUIRED means
  * retained output content still needs rendering. RECREATE_REQUIRED means
@@ -154,13 +165,13 @@ typedef struct plainroot_gfx_vulkan_options_v1 {
 } plainroot_gfx_vulkan_options_v1;
 
 typedef enum plainroot_gfx_vulkan_presentation_policy_v2 {
-  /* Preserve the renderer's FIFO presentation behavior. */
+  /** Preserve the renderer's FIFO presentation behavior. */
   PLAINROOT_GFX_VULKAN_PRESENTATION_POLICY_FIFO = 0,
-  /* Prefer MAILBOX when available, with FIFO as the required fallback. */
+  /** Prefer MAILBOX when available, with FIFO as the required fallback. */
   PLAINROOT_GFX_VULKAN_PRESENTATION_POLICY_LOW_LATENCY = 1,
 } plainroot_gfx_vulkan_presentation_policy_v2;
 
-/* V2 embeds the complete V1 renderer options and adds an explicit
+/** V2 embeds the complete V1 renderer options and adds an explicit
  * presentation policy. V1 creation continues to use FIFO. */
 typedef struct plainroot_gfx_vulkan_options_v2 {
   uint32_t struct_size;
@@ -184,7 +195,7 @@ PLAINROOT_GFX_VULKAN_API void plainroot_gfx_vulkan_renderer_destroy(
 PLAINROOT_GFX_VULKAN_API int plainroot_gfx_vulkan_renderer_initialize(
     plainroot_gfx_vulkan_renderer *renderer, char *error_buffer,
     size_t error_buffer_size);
-/* Split initialization for hosts whose surface callbacks have thread
+/** Split initialization for hosts whose surface callbacks have thread
  * affinity. `prepare` creates the Vulkan instance, snapshots the targets, and
  * calls `create_surface` on the calling thread. After it returns, the host
  * may call `initialize_prepared` on a worker thread. Calls for one renderer
@@ -192,7 +203,7 @@ PLAINROOT_GFX_VULKAN_API int plainroot_gfx_vulkan_renderer_initialize(
 PLAINROOT_GFX_VULKAN_API int plainroot_gfx_vulkan_renderer_prepare_v1(
     plainroot_gfx_vulkan_renderer *renderer, char *error_buffer,
     size_t error_buffer_size);
-/* Optional three-phase initialization for hosts that need Vulkan instance
+/** Optional three-phase initialization for hosts that need Vulkan instance
  * creation on a worker while keeping Wayland callbacks on the owner thread.
  * Call initialize_instance on a worker, prepare_surfaces on the thread that
  * owns the surface callbacks, then initialize_prepared on a worker. Calls for
@@ -214,14 +225,14 @@ plainroot_gfx_vulkan_renderer_initialize_prepared_v1(
 PLAINROOT_GFX_VULKAN_API int plainroot_gfx_vulkan_renderer_set_audio_level(
     plainroot_gfx_vulkan_renderer *renderer, double level, char *error_buffer,
     size_t error_buffer_size);
-/* State-changing functions are serialized by the host and must not overlap. Commands
+/** State-changing functions are serialized by the host and must not overlap. Commands
  * and their text/spectrum data are copied during this call. user_tag remains
  * an opaque borrowed identity value and must remain stable while referenced. */
 PLAINROOT_GFX_VULKAN_API int plainroot_gfx_vulkan_renderer_set_commands(
     plainroot_gfx_vulkan_renderer *renderer,
     const plainroot_render_command_list *commands, char *error_buffer,
     size_t error_buffer_size);
-/* Atomically replaces one target's retained scene. An empty list clears it.
+/** Atomically replaces one target's retained scene. An empty list clears it.
  * Commands are copied and logical coordinates are scaled during preparation.
  * Failed submissions leave the previous scene intact. */
 PLAINROOT_GFX_VULKAN_API int plainroot_gfx_vulkan_renderer_submit_frame(
@@ -232,7 +243,7 @@ PLAINROOT_GFX_VULKAN_API int plainroot_gfx_vulkan_renderer_submit_frame_v2(
     plainroot_gfx_vulkan_renderer *renderer,
     const plainroot_gfx_vulkan_frame_v2 *frame, char *error_buffer,
     size_t error_buffer_size);
-/* Runtime images belong to this renderer. Updates copy pixels and redraw
+/** Runtime images belong to this renderer. Updates copy pixels and redraw
  * referencing target frames. Destroy fails while a retained frame references
  * the image. Creation, update, and destruction require an initialized renderer. */
 PLAINROOT_GFX_VULKAN_API int plainroot_gfx_vulkan_renderer_create_image(
@@ -252,7 +263,7 @@ PLAINROOT_GFX_VULKAN_API int plainroot_gfx_vulkan_renderer_reconcile(
     size_t error_buffer_size);
 PLAINROOT_GFX_VULKAN_API int plainroot_gfx_vulkan_renderer_needs_recreate(
     const plainroot_gfx_vulkan_renderer *renderer);
-/* Nonzero after a Vulkan operation reports VK_ERROR_DEVICE_LOST. The state
+/** Nonzero after a Vulkan operation reports VK_ERROR_DEVICE_LOST. The state
  * remains latched until the renderer is shut down and initialized again. */
 PLAINROOT_GFX_VULKAN_API int plainroot_gfx_vulkan_renderer_device_lost(
     const plainroot_gfx_vulkan_renderer *renderer);
