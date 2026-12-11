@@ -17,6 +17,80 @@
 
 namespace plainroot::text {
 
+namespace {
+
+double set_bitmap_size(FT_Face face, std::uint32_t pixels) {
+  if (FT_Set_Pixel_Sizes(face, 0, pixels) == 0) return 1.0;
+  if (FT_IS_SCALABLE(face)) return 0.0;
+  FT_Int nearest = -1;
+  double distance = std::numeric_limits<double>::infinity();
+  const double requested = static_cast<double>(pixels) * 64.0;
+  for (FT_Int index = 0; index < face->num_fixed_sizes; ++index) {
+    const FT_Pos available = face->available_sizes[index].y_ppem;
+    if (available <= 0) continue;
+    const double difference = std::abs(requested - static_cast<double>(available));
+    if (difference < distance) {
+      nearest = index;
+      distance = difference;
+    }
+  }
+  if (nearest < 0 || FT_Select_Size(face, nearest) != 0) return 0.0;
+  return requested / static_cast<double>(face->available_sizes[nearest].y_ppem);
+}
+
+const std::uint8_t* bitmap_row(const FT_Bitmap& bitmap, std::size_t pitch,
+                                unsigned int row) {
+  const auto source_row = bitmap.pitch < 0 ? bitmap.rows - 1U - row : row;
+  return bitmap.buffer + source_row * pitch;
+}
+
+std::uint8_t bitmap_coverage(const FT_Bitmap& bitmap, const std::uint8_t* row,
+                              unsigned int column) {
+  switch (bitmap.pixel_mode) {
+    case FT_PIXEL_MODE_GRAY:
+      return bitmap.num_grays > 1
+          ? static_cast<std::uint8_t>(
+                static_cast<unsigned int>(row[column]) * 255U /
+                (bitmap.num_grays - 1U))
+          : row[column];
+    case FT_PIXEL_MODE_MONO:
+      return (row[column / 8U] & (0x80U >> (column % 8U))) ? 255 : 0;
+    case FT_PIXEL_MODE_GRAY2:
+      return static_cast<std::uint8_t>(
+          ((row[column / 4U] >> (6U - 2U * (column % 4U))) & 0x3U) * 85U);
+    case FT_PIXEL_MODE_GRAY4:
+      return static_cast<std::uint8_t>(
+          ((row[column / 2U] >> (column % 2U == 0 ? 4U : 0U)) & 0x0fU) * 17U);
+    case FT_PIXEL_MODE_BGRA:
+      return row[static_cast<std::size_t>(column) * 4U + 3U];
+  }
+  return 0;
+}
+
+std::uint8_t resampled_coverage(const FT_Bitmap& bitmap, std::size_t pitch,
+                                unsigned int x, unsigned int y,
+                                unsigned int width, unsigned int height) {
+  const auto source_x = static_cast<unsigned int>(
+      static_cast<std::uint64_t>(x) * bitmap.width / width);
+  const auto source_y = static_cast<unsigned int>(
+      static_cast<std::uint64_t>(y) * bitmap.rows / height);
+  const auto end_x = std::max(source_x + 1, static_cast<unsigned int>(
+      static_cast<std::uint64_t>(x + 1) * bitmap.width / width));
+  const auto end_y = std::max(source_y + 1, static_cast<unsigned int>(
+      static_cast<std::uint64_t>(y + 1) * bitmap.rows / height));
+
+  std::uint64_t sum = 0;
+  for (auto row = source_y; row < end_y; ++row) {
+    const auto* source = bitmap_row(bitmap, pitch, row);
+    for (auto column = source_x; column < end_x; ++column)
+      sum += bitmap_coverage(bitmap, source, column);
+  }
+  const auto area = static_cast<std::uint64_t>(end_x - source_x) * (end_y - source_y);
+  return static_cast<std::uint8_t>((sum + area / 2) / area);
+}
+
+}  // namespace
+
 TextAtlas::TextAtlas() : TextAtlas(width, height, max_page_count) {}
 
 TextAtlas::TextAtlas(std::uint32_t page_width, std::uint32_t page_height,
@@ -227,9 +301,11 @@ bool TextAtlas::ensure_glyph(std::uint32_t size, std::uint32_t face_index,
   }
   if (face_index >= faces_.size()) return false;
   auto* face = static_cast<FT_Face>(faces_[face_index].face);
-  if (FT_Set_Pixel_Sizes(face, 0, size) != 0 ||
-      FT_Load_Glyph(face, glyph_id, FT_LOAD_RENDER) != 0)
-    return false;
+  const auto bitmap_scale = set_bitmap_size(face, size);
+  if (bitmap_scale == 0.0) return false;
+  const FT_Int32 load_flags = bitmap_scale == 1.0
+      ? FT_LOAD_RENDER : FT_LOAD_RENDER | FT_LOAD_COLOR;
+  if (FT_Load_Glyph(face, glyph_id, load_flags) != 0) return false;
   const auto& bitmap = face->glyph->bitmap;
   if (bitmap.pixel_mode != FT_PIXEL_MODE_GRAY &&
       bitmap.pixel_mode != FT_PIXEL_MODE_MONO &&
@@ -265,16 +341,28 @@ bool TextAtlas::ensure_glyph(std::uint32_t size, std::uint32_t face_index,
   if (bitmap.width > page_width_ - 2 || bitmap.rows > page_height_ - 2)
     return false;
 
+  // Resize fixed-strike coverage before packing so small glyphs use a
+  // proportional share of the same bounded atlas as outline fonts.
+  const auto width = std::max(1.0, std::round(bitmap.width * bitmap_scale));
+  const auto height = std::max(1.0, std::round(bitmap.rows * bitmap_scale));
+  if (width > page_width_ - 2 || height > page_height_ - 2) return false;
+
+  Glyph glyph;
+  glyph.left = static_cast<int>(std::lround(face->glyph->bitmap_left * bitmap_scale));
+  glyph.top = static_cast<int>(std::lround(face->glyph->bitmap_top * bitmap_scale));
+  glyph.width = static_cast<unsigned int>(width);
+  glyph.rows = static_cast<unsigned int>(height);
+
   auto* page = &pages_[packing_page_];
   std::uint32_t pack_x = page->pack_x;
   std::uint32_t pack_y = page->pack_y;
   std::uint32_t pack_row_height = page->pack_row_height;
-  if (pack_x + bitmap.width + 1 > page_width_) {
+  if (pack_x + glyph.width + 1 > page_width_) {
     pack_x = 1;
     pack_y += pack_row_height + 1;
     pack_row_height = 0;
   }
-  if (pack_y + bitmap.rows + 1 > page_height_) {
+  if (pack_y + glyph.rows + 1 > page_height_) {
     if (pages_.size() < max_pages_) {
       if (!create_page()) return false;
       packing_page_ = static_cast<std::uint32_t>(pages_.size() - 1);
@@ -286,51 +374,28 @@ bool TextAtlas::ensure_glyph(std::uint32_t size, std::uint32_t face_index,
     pack_y = page->pack_y;
     pack_row_height = page->pack_row_height;
   }
-  if (pack_x + bitmap.width + 1 > page_width_ ||
-      pack_y + bitmap.rows + 1 > page_height_)
+  if (pack_x + glyph.width + 1 > page_width_ ||
+      pack_y + glyph.rows + 1 > page_height_)
     return false;
 
-  Glyph glyph;
-  glyph.left = face->glyph->bitmap_left;
-  glyph.top = face->glyph->bitmap_top;
-  glyph.width = bitmap.width;
-  glyph.rows = bitmap.rows;
   glyph.page = packing_page_;
   glyph.u0 = static_cast<float>(pack_x) / page_width_;
   glyph.v0 = static_cast<float>(pack_y) / page_height_;
-  glyph.u1 = static_cast<float>(pack_x + bitmap.width) / page_width_;
-  glyph.v1 = static_cast<float>(pack_y + bitmap.rows) / page_height_;
-  for (unsigned int row = 0; row < bitmap.rows; ++row) {
-    const unsigned int source_row = bitmap.pitch < 0
-        ? bitmap.rows - 1U - row : row;
-    const auto* source = bitmap.buffer + source_row * pitch;
+  glyph.u1 = static_cast<float>(pack_x + glyph.width) / page_width_;
+  glyph.v1 = static_cast<float>(pack_y + glyph.rows) / page_height_;
+  const bool resize = glyph.width != bitmap.width || glyph.rows != bitmap.rows;
+  for (unsigned int row = 0; row < glyph.rows; ++row) {
+    const auto* source = resize ? nullptr : bitmap_row(bitmap, pitch, row);
     auto* target = page->pixels.data() +
                    (static_cast<std::size_t>(pack_y + row) * page_width_ +
                     pack_x) * 4;
-    for (unsigned int column = 0; column < bitmap.width; ++column) {
+    for (unsigned int column = 0; column < glyph.width; ++column) {
       target[column * 4 + 0] = 255;
       target[column * 4 + 1] = 255;
       target[column * 4 + 2] = 255;
-      std::uint8_t coverage = 0;
-      if (bitmap.pixel_mode == FT_PIXEL_MODE_GRAY) {
-        const auto gray = source[column];
-        coverage = bitmap.num_grays > 1
-            ? static_cast<std::uint8_t>(
-                  static_cast<unsigned int>(gray) * 255U /
-                  (bitmap.num_grays - 1U))
-            : gray;
-      } else if (bitmap.pixel_mode == FT_PIXEL_MODE_MONO) {
-        coverage = (source[column / 8U] & (0x80U >> (column % 8U))) ? 255 : 0;
-      } else if (bitmap.pixel_mode == FT_PIXEL_MODE_GRAY2) {
-        const auto value = (source[column / 4U] >> (6U - 2U * (column % 4U))) & 0x3U;
-        coverage = static_cast<std::uint8_t>(value * 85U);
-      } else if (bitmap.pixel_mode == FT_PIXEL_MODE_GRAY4) {
-        const auto value = (source[column / 2U] >> (column % 2U == 0 ? 4U : 0U)) & 0x0fU;
-        coverage = static_cast<std::uint8_t>(value * 17U);
-      } else if (bitmap.pixel_mode == FT_PIXEL_MODE_BGRA) {
-        coverage = source[column * 4U + 3U];
-      }
-      target[column * 4 + 3] = coverage;
+      target[column * 4 + 3] = resize
+          ? resampled_coverage(bitmap, pitch, column, row, glyph.width, glyph.rows)
+          : bitmap_coverage(bitmap, source, column);
     }
   }
   try {
@@ -340,11 +405,11 @@ bool TextAtlas::ensure_glyph(std::uint32_t size, std::uint32_t face_index,
   } catch (const std::bad_alloc&) {
     return false;
   }
-  page->pack_x = pack_x + bitmap.width + 1;
+  page->pack_x = pack_x + glyph.width + 1;
   page->pack_y = pack_y;
-  page->pack_row_height = std::max(pack_row_height, bitmap.rows);
+  page->pack_row_height = std::max(pack_row_height, glyph.rows);
   ++page->revision;
-  mark_page_dirty(packing_page_, pack_x, pack_y, bitmap.width, bitmap.rows);
+  mark_page_dirty(packing_page_, pack_x, pack_y, glyph.width, glyph.rows);
   use_page(packing_page_);
   ++generation_;
   return true;

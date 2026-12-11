@@ -86,6 +86,27 @@ int main(int argc, char** argv) {
   assert(std::any_of(descender_quads.begin(), descender_quads.end(),
                      [&](const auto& quad) { return quad.y + quad.height > command.y; }));
 
+  // The fixture has an 8-pixel strike. A smaller request still produces a
+  // proportional glyph with coverage and can be replayed from the cache.
+  command.text = "I";
+  command.font_size = 4.0F;
+  std::vector<plainroot::text::TextQuad> scaled;
+  assert(atlas.layout(command, &scaled));
+  assert(scaled.size() == 1);
+  assert(scaled[0].width == 2.0F && scaled[0].height == 3.0F);
+  const auto x = static_cast<std::size_t>(scaled[0].uv[0] * atlas.width);
+  const auto y = static_cast<std::size_t>(scaled[0].uv[1] * atlas.height);
+  const auto& pixels = atlas.page_pixels(scaled[0].atlas_page);
+  unsigned int ink = 0;
+  for (std::size_t row = y; row < y + 3; ++row) {
+    for (std::size_t column = x; column < x + 2; ++column)
+      ink += pixels[(row * atlas.width + column) * 4 + 3];
+  }
+  assert(ink > 0);
+  const auto scaled_generation = atlas.generation();
+  assert(atlas.layout(command, &scaled));
+  assert(atlas.generation() == scaled_generation);
+
   // Each page holds one 3x5 fixture glyph and its atlas padding.
   plainroot::text::TextAtlas bounded_atlas(5, 7, 2);
   assert(bounded_atlas.configure(font_paths, nullptr));

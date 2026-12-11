@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Render fixed-strike bitmap font fallbacks at the requested text size.
+
 - Redraw the target when a compositing layer changes so opacity updates
   reach all affected pixels even when another part of the frame also changes.
 
