@@ -670,6 +670,29 @@ void layers(plainroot::graphics::RendererPixelTest& test) {
   test.expect(150, 80, {0, 0, 0, 0});
 }
 
+void layer_opacity_damage(plainroot::graphics::RendererPixelTest& test) {
+  auto group = layer_scope(PLAINROOT_RENDER_COMMAND_PUSH_LAYER, 0, 0, .25F);
+  const auto content = shape(PLAINROOT_RENDER_COMMAND_RECTANGLE, 10, 10, 80, 80,
+                             {1, 0, 0, 1});
+  const auto pop = layer_scope(PLAINROOT_RENDER_COMMAND_POP_LAYER);
+  auto status = shape(PLAINROOT_RENDER_COMMAND_RECTANGLE, 108, 108, 12, 12,
+                      {0, 0, 1, 1});
+  for (unsigned frame = 0; frame < image_count; ++frame)
+    test.render({group, content, pop, status});
+  test.expect(20, 20, {64, 0, 0, 64});
+  test.expect(112, 112, {0, 0, 255, 255});
+
+  group.base.color[3] = .75F;
+  for (unsigned frame = 0; frame < image_count; ++frame) {
+    // Independent damage must not hide the opacity update on an older image.
+    status.base.color[1] = frame % 2 == 0 ? 1.0F : 0.5F;
+    status.base.color[2] = 0.0F;
+    test.render({group, content, pop, status});
+    test.expect(112, 112, {0, frame % 2 == 0 ? 255 : 128, 0, 255});
+    test.expect(20, 20, {191, 0, 0, 191});
+  }
+}
+
 void paths(plainroot::graphics::RendererPixelTest& test) {
   using plainroot::render::PathFillRule;
   using plainroot::render::PathSegment;
@@ -1130,6 +1153,7 @@ int main(int argc, char** argv) {
     else if (scenario == "arcs") arcs(test);
     else if (scenario == "waves") waves(test);
     else if (scenario == "layers") layers(test);
+    else if (scenario == "layer-opacity-damage") layer_opacity_damage(test);
     else if (scenario == "paths") paths(test);
     else if (scenario == "transforms") transforms(test);
     else if (scenario == "host-text") host_text_layout_transform(test);

@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- Redraw the target when a compositing layer changes so opacity updates
+  reach all affected pixels even when another part of the frame also changes.
+
 - Apply audio brightness to solid wallpaper backgrounds drawn through a
   Vulkan render pass.
 

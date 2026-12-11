@@ -540,6 +540,13 @@ void mark_command_damage(const plainroot_render_command_v1& command,
     return;
   }
   if (!command_targets_output(command, output)) return;
+  if (command.type == PLAINROOT_RENDER_COMMAND_PUSH_LAYER ||
+      command.type == PLAINROOT_RENDER_COMMAND_POP_LAYER) {
+    // Layer markers have no drawable bounds. A changed scope can affect
+    // every draw it encloses even when those draws have identical arguments.
+    mark_full_damage(output);
+    return;
+  }
   if (command.type == PLAINROOT_RENDER_COMMAND_TEXT) {
     if (text_quads == nullptr) {
       mark_full_damage(output);
